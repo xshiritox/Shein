@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { customerRequest, supabase } from './supabase'
+import { customerRequest, phoneToAuthEmail, supabase } from './supabase'
 import './App.css'
 
 type PackageStatus =
@@ -79,6 +79,15 @@ function toE164Phone(value: string) {
   if (trimmed.startsWith('+')) return `+${digits}`
   if (trimmed.startsWith('00')) return `+${digits.slice(2)}`
   return digits.length === 8 ? `+53${digits}` : `+${digits}`
+}
+
+function getErrorMessage(error: unknown) {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'string') return error
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message
+  }
+  return null
 }
 
 const initialPackages: PackageItem[] = [
@@ -516,13 +525,14 @@ function CustomerAuthModal({
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
+    const normalizedPhone = toE164Phone(phone)
+    if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
+      setError('Escribe un teléfono válido con su código de país.')
+      return
+    }
     if (mode === 'register') {
       if (fullName.trim().split(/\s+/).length < 2) {
         setError('Escribe tu nombre y apellidos.')
-        return
-      }
-      if (phone.replace(/\D/g, '').length < 7) {
-        setError('Escribe un número de teléfono válido.')
         return
       }
       if (password.length < 8) {
@@ -536,33 +546,45 @@ function CustomerAuthModal({
     }
 
     setBusy(true)
+    let requestStage = 'Supabase Auth'
     try {
       if (!supabase) {
         setError('El acceso no está configurado. Añade la URL y la clave pública de Supabase al archivo .env.local.')
         return
       }
-      const normalizedPhone = toE164Phone(phone)
-      if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
-        setError('Escribe un teléfono válido con su código de país.')
-        return
-      }
       const authResult = mode === 'register'
         ? await supabase.auth.signUp({
-          phone: normalizedPhone,
+          email: phoneToAuthEmail(normalizedPhone),
           password,
-          options: { data: { full_name: fullName.trim().replace(/\s+/g, ' ') } },
+          options: {
+            data: {
+              full_name: fullName.trim().replace(/\s+/g, ' '),
+              contact_phone: normalizedPhone,
+            },
+          },
         })
-        : await supabase.auth.signInWithPassword({ phone: normalizedPhone, password })
+        : await supabase.auth.signInWithPassword({
+          email: phoneToAuthEmail(normalizedPhone),
+          password,
+        })
       if (authResult.error) {
-        setError(mode === 'login'
-          ? 'Teléfono o contraseña incorrectos.'
-          : `No se pudo crear la cuenta: ${authResult.error.message}`)
+        const message = authResult.error.message.toLowerCase()
+        if (mode === 'login') {
+          setError('Teléfono o contraseña incorrectos.')
+        } else if (message.includes('email signups are disabled')) {
+          setError('El proveedor interno de autenticación está deshabilitado. Habilita Email en Authentication > Sign In / Providers.')
+        } else if (message.includes('already registered') || message.includes('already been registered')) {
+          setError('Ya existe una cuenta con ese teléfono. Inicia sesión.')
+        } else {
+          setError(`No se pudo crear la cuenta: ${authResult.error.message}`)
+        }
         return
       }
       if (!authResult.data.session) {
-        setError('Supabase no inició la sesión. Para acceder sin SMS, desactiva la confirmación de teléfono en Authentication > Sign In / Providers > Phone.')
+        setError('Supabase no inició la sesión. Habilita Email y desactiva Confirm email en Authentication > Sign In / Providers.')
         return
       }
+      requestStage = 'la API local'
       const response = await customerRequest('/api/customer/session')
       const result = await response.json() as { customer?: Customer; error?: string }
       if (!response.ok || !result.customer) {
@@ -571,7 +593,9 @@ function CustomerAuthModal({
       }
       onSuccess(result.customer)
     } catch (cause: unknown) {
-      setError(cause instanceof Error ? cause.message : 'No se pudo conectar con el servicio de cuentas. Inténtalo de nuevo.')
+      const message = getErrorMessage(cause)
+      console.error(`Falló la solicitud de cuenta en ${requestStage}:`, message || 'Error sin mensaje.')
+      setError(message || `No se pudo conectar con ${requestStage}. Revisa la conexión e inténtalo de nuevo.`)
     } finally {
       setBusy(false)
     }
@@ -584,7 +608,7 @@ function CustomerAuthModal({
           <div><span className="eyebrow">CUENTA CUPACK</span><h2>{mode === 'register' ? 'Crea tu cuenta' : 'Inicia sesión'}</h2></div>
           <button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={19} /></button>
         </div>
-        <p className="verify-copy">{mode === 'register' ? 'Regístrate para solicitar pedidos y consultar su avance desde tu perfil.' : 'Entra para ver tu perfil y el estado de tus pedidos.'}</p>
+        <p className="verify-copy">{mode === 'register' ? 'Regístrate para solicitar pedidos y consultar su avance desde tu perfil.' : 'Entra con tu teléfono y contraseña para ver tus pedidos.'}</p>
         {mode === 'register' && <label>Nombre y apellidos<input autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} required /></label>}
         <label>Número de teléfono<input type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} required /></label>
         <label>Contraseña<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>

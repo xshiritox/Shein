@@ -31,20 +31,19 @@ try {
 const adminUsername = process.env.ADMIN_USERNAME
 const passwordSaltHex = process.env.ADMIN_PASSWORD_SALT
 const passwordHashHex = process.env.ADMIN_PASSWORD_HASH
-
-if (
-  !adminUsername
-  || !passwordSaltHex
-  || !passwordHashHex
-  || !/^[0-9a-f]{32}$/i.test(passwordSaltHex)
-  || !/^[0-9a-f]{128}$/i.test(passwordHashHex)
-) {
-  console.error('Admin authentication is not configured. See .env.example.')
-  process.exit(1)
+const adminAuthConfigured = Boolean(
+  adminUsername
+  && passwordSaltHex
+  && passwordHashHex
+  && /^[0-9a-f]{32}$/i.test(passwordSaltHex)
+  && /^[0-9a-f]{128}$/i.test(passwordHashHex),
+)
+if (!adminAuthConfigured) {
+  console.error('Admin authentication is disabled. Configure ADMIN_USERNAME, ADMIN_PASSWORD_SALT, and ADMIN_PASSWORD_HASH to enable it.')
 }
 
-const passwordSalt = Buffer.from(passwordSaltHex, 'hex')
-const expectedPasswordHash = Buffer.from(passwordHashHex, 'hex')
+const passwordSalt = adminAuthConfigured ? Buffer.from(passwordSaltHex, 'hex') : null
+const expectedPasswordHash = adminAuthConfigured ? Buffer.from(passwordHashHex, 'hex') : null
 mkdirSync(dataDirectory, { recursive: true })
 
 let store = { users: [], orders: [] }
@@ -166,14 +165,15 @@ async function getCustomer(request, response) {
 
     const user = await authResponse.json()
     const fullName = user.user_metadata?.full_name
-    if (typeof user.id !== 'string' || typeof user.phone !== 'string' || typeof fullName !== 'string') {
+    const phone = user.user_metadata?.contact_phone || user.phone || user.user_metadata?.phone
+    if (typeof user.id !== 'string' || typeof phone !== 'string' || typeof fullName !== 'string') {
       sendJson(response, 403, { error: 'La cuenta no tiene un perfil de cliente válido.' })
       return null
     }
     const customer = {
       id: user.id,
       fullName,
-      phone: user.phone,
+      phone,
       createdAt: user.created_at,
     }
     const phoneDigits = customer.phone.replace(/\D/g, '')
@@ -306,6 +306,11 @@ const server = createServer(async (request, response) => {
 
   if (request.url !== '/api/auth/login' || request.method !== 'POST') {
     sendJson(response, 404, { error: 'Not found.' })
+    return
+  }
+
+  if (!adminAuthConfigured) {
+    sendJson(response, 503, { error: 'El acceso de administrador no está configurado.' })
     return
   }
 
