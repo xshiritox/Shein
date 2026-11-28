@@ -1,0 +1,948 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  ArrowDown,
+  ArrowRight,
+  Bell,
+  ChevronDown,
+  Check,
+  ClipboardCheck,
+  Clock3,
+  Compass,
+  MapPin,
+  Menu,
+  Package,
+  Plus,
+  Search,
+  ShieldCheck,
+  Settings,
+  Truck,
+  Users,
+  X,
+} from 'lucide-react'
+import './App.css'
+
+type PackageStatus =
+  | 'Pendiente de compra'
+  | 'Comprado'
+  | 'En tránsito'
+  | 'Recibido en Cuba'
+  | 'En traslado'
+  | 'Disponible para recoger'
+  | 'Entregado'
+
+type PackageItem = {
+  id: number
+  tracking: string
+  pickupCode: string
+  customer: string
+  point: string
+  received: string
+  status: PackageStatus
+  deliveryDate: string
+}
+
+type Locality = 'Chaparra' | 'Puerto Padre'
+
+type PickupPoint = {
+  id: number
+  name: string
+  localities: Locality[]
+  address: string
+  hours: string
+  active: boolean
+  packages: number
+}
+
+type Customer = {
+  id: string
+  fullName: string
+  phone: string
+  createdAt: string
+}
+
+type CustomerOrder = {
+  id: string
+  tracking: string
+  links: string[]
+  locality: Locality
+  pickupPoint: string
+  status: PackageStatus
+  createdAt: string
+  deliveryDate: string | null
+  pickupCode?: string
+}
+
+const initialPackages: PackageItem[] = [
+  { id: 1, tracking: 'CU-4829-7156', pickupCode: '7K2M9P', customer: 'Ana Rodríguez', point: 'Sin asignar', received: '26 nov 2026', status: 'Disponible para recoger', deliveryDate: '—' },
+  { id: 2, tracking: 'CU-7310-2844', pickupCode: 'D4LX82', customer: 'Carlos Pérez', point: 'Sin asignar', received: '25 nov 2026', status: 'En traslado', deliveryDate: '—' },
+  { id: 3, tracking: 'CU-1905-6382', pickupCode: '8QP5WN', customer: 'María Fernández', point: 'Sin asignar', received: '24 nov 2026', status: 'Entregado', deliveryDate: '24 nov 2026, 14:32' },
+  { id: 4, tracking: 'CU-8642-5091', pickupCode: 'H3J7RC', customer: 'Luis Gómez', point: 'Sin asignar', received: '23 nov 2026', status: 'Recibido en Cuba', deliveryDate: '—' },
+  { id: 5, tracking: 'CU-3257-9418', pickupCode: 'T9N4VB', customer: 'Elena Martín', point: 'Sin asignar', received: '—', status: 'Comprado', deliveryDate: '—' },
+]
+
+const initialPoints: PickupPoint[] = [
+  {
+    id: 1,
+    name: 'Punto de recogida',
+    localities: ['Chaparra', 'Puerto Padre'],
+    address: 'Jesús Menéndez, El Batey, calle 13 #2 entre 2 y 4',
+    hours: 'Horario por confirmar',
+    active: true,
+    packages: 0,
+  },
+]
+
+const statusOptions: PackageStatus[] = [
+  'Pendiente de compra', 'Comprado', 'En tránsito', 'Recibido en Cuba',
+  'En traslado', 'Disponible para recoger', 'Entregado',
+]
+
+function App() {
+  const [showAdmin, setShowAdmin] = useState(false)
+  const [showLogin, setShowLogin] = useState(false)
+  const [loginError, setLoginError] = useState('')
+  const [loginBusy, setLoginBusy] = useState(false)
+  const [customer, setCustomer] = useState<Customer | null>(null)
+  const [showCustomerProfile, setShowCustomerProfile] = useState(false)
+  const [activeNav, setActiveNav] = useState('Paquetes')
+  const [packages, setPackages] = useState(initialPackages)
+  const [points, setPoints] = useState(initialPoints)
+  const [selectedPackage, setSelectedPackage] = useState(initialPackages[0])
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('Todos los estados')
+  const [showPointModal, setShowPointModal] = useState(false)
+  const [showVerifyModal, setShowVerifyModal] = useState(false)
+  const [verifyCode, setVerifyCode] = useState('')
+  const [verifyError, setVerifyError] = useState('')
+  const [toast, setToast] = useState('')
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/customer/session', { credentials: 'same-origin' })
+      .then(async (response) => {
+        if (!active || response.status === 401) return
+        if (!response.ok) throw new Error('No se pudo cargar la sesión.')
+        const result = await response.json() as { customer: Customer }
+        if (active) setCustomer(result.customer)
+      })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
+  const filteredPackages = useMemo(() => packages.filter((item) => {
+    const matchesSearch = `${item.tracking} ${item.customer}`.toLowerCase().includes(search.toLowerCase())
+    const matchesStatus = statusFilter === 'Todos los estados' || item.status === statusFilter
+    return matchesSearch && matchesStatus
+  }), [packages, search, statusFilter])
+
+  const notify = (message: string) => {
+    setToast(message)
+    window.setTimeout(() => setToast(''), 2600)
+  }
+
+  useEffect(() => {
+    if (window.location.pathname !== '/admin') return
+    let active = true
+    fetch('/api/auth/session', { credentials: 'same-origin' })
+      .then((response) => {
+        if (!active) return
+        if (response.ok) {
+          setShowAdmin(true)
+          window.history.replaceState({}, '', '/admin')
+        } else if (response.status === 401) {
+          setLoginError('')
+          setShowLogin(true)
+        } else {
+          throw new Error('No se pudo verificar la sesión.')
+        }
+      })
+      .catch(() => {
+        if (!active) return
+        setLoginError('No se pudo conectar con el servicio de autenticación. Comprueba que la aplicación esté iniciada.')
+        setShowLogin(true)
+      })
+    return () => { active = false }
+  }, [])
+
+  const loginAdmin = async (username: string, password: string) => {
+    setLoginBusy(true)
+    setLoginError('')
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) {
+        setLoginError(result.error || 'No se pudo iniciar sesión.')
+        return
+      }
+      setShowLogin(false)
+      setShowAdmin(true)
+      window.history.replaceState({}, '', '/admin')
+    } catch {
+      setLoginError('No se pudo conectar con el servicio de autenticación.')
+    } finally {
+      setLoginBusy(false)
+    }
+  }
+
+  const logoutAdmin = async () => {
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
+      if (!response.ok) throw new Error('No se pudo cerrar la sesión.')
+      setShowAdmin(false)
+      window.history.replaceState({}, '', '/')
+    } catch {
+      notify('No se pudo cerrar la sesión. Inténtalo de nuevo.')
+    }
+  }
+
+  const logoutCustomer = async () => {
+    try {
+      const response = await fetch('/api/customer/logout', { method: 'POST', credentials: 'same-origin' })
+      if (!response.ok) throw new Error('No se pudo cerrar la sesión.')
+      setCustomer(null)
+      setShowCustomerProfile(false)
+    } catch {
+      notify('No se pudo cerrar la sesión. Inténtalo de nuevo.')
+    }
+  }
+
+  const verifyDelivery = () => {
+    if (verifyCode.trim().toUpperCase() !== selectedPackage.pickupCode) {
+      setVerifyError('El código no coincide con este paquete.')
+      return
+    }
+    setPackages((current) => current.map((item) => item.id === selectedPackage.id
+      ? { ...item, status: 'Entregado', deliveryDate: new Date().toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' }) }
+      : item))
+    setSelectedPackage((current) => ({ ...current, status: 'Entregado', deliveryDate: 'Ahora' }))
+    setVerifyCode('')
+    setVerifyError('')
+    setShowVerifyModal(false)
+    notify('Entrega confirmada y registrada')
+  }
+
+  const createPoint = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const localitySelection = String(form.get('locality'))
+    const point: PickupPoint = {
+      id: Date.now(),
+      name: String(form.get('name')),
+      localities: localitySelection === 'both'
+        ? ['Chaparra', 'Puerto Padre']
+        : [localitySelection as Locality],
+      address: String(form.get('address')),
+      hours: String(form.get('hours')),
+      active: true,
+      packages: 0,
+    }
+    setPoints((current) => [...current, point])
+    setShowPointModal(false)
+    notify('Punto de recogida creado')
+  }
+
+  if (!showAdmin) {
+    return (
+      <>
+        {showCustomerProfile && customer
+          ? <CustomerProfile customer={customer} onBack={() => setShowCustomerProfile(false)} onLogout={logoutCustomer} />
+          : <HomePage
+            points={points}
+            customer={customer}
+            onOpenProfile={() => setShowCustomerProfile(true)}
+            onCustomerAuthenticated={setCustomer}
+            onOrderCreated={() => setShowCustomerProfile(true)}
+          />}
+        {showLogin && <AdminLoginModal
+          onClose={() => {
+            setShowLogin(false)
+            if (window.location.pathname === '/admin') window.history.replaceState({}, '', '/')
+          }}
+          onLogin={loginAdmin}
+          error={loginError}
+          busy={loginBusy}
+        />}
+      </>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark"><Package size={21} strokeWidth={2.2} /></div>
+          <span>CuPack</span>
+        </div>
+        <nav className="nav">
+          {[
+            ['Paquetes', Package],
+            ['Puntos de recogida', MapPin],
+            ['Clientes', Users],
+            ['Configuración', Settings],
+          ].map(([label, Icon]) => (
+            <button
+              key={String(label)}
+              className={activeNav === label ? 'nav-item active' : 'nav-item'}
+              onClick={() => setActiveNav(String(label))}
+            >
+              <Icon size={18} />
+              <span>{String(label)}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="admin-card">
+          <div className="avatar">AM</div>
+          <div>
+            <strong>Admin</strong>
+            <span>Las Tunas</span>
+          </div>
+          <ChevronDown size={16} />
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <h1>{activeNav}</h1>
+          <div className="top-actions">
+            <button className="home-link" onClick={() => { window.history.replaceState({}, '', '/'); setShowAdmin(false) }}>Ver página pública</button>
+            <button className="home-link" onClick={logoutAdmin}>Cerrar sesión</button>
+            <button className="icon-button" aria-label="Notificaciones"><Bell size={19} /><span className="notification-dot" /></button>
+            <div className="divider" />
+            <span className="top-admin">Administración</span>
+          </div>
+        </header>
+
+        {activeNav === 'Paquetes' && (
+          <div className="content">
+            <section className="toolbar">
+              <div className="search-wrap">
+                <Search size={17} />
+                <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar por código o cliente" />
+              </div>
+              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                <option>Todos los estados</option>
+                {statusOptions.map((status) => <option key={status}>{status}</option>)}
+              </select>
+              <button className="primary-button" onClick={() => notify('Nuevo paquete registrado')}>
+                <Plus size={18} /> Nuevo paquete
+              </button>
+            </section>
+
+            <div className="package-layout">
+              <section className="table-card">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Código</th>
+                      <th>Cliente</th>
+                      <th>Punto</th>
+                      <th>Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredPackages.map((item) => (
+                      <tr
+                        key={item.id}
+                        className={selectedPackage.id === item.id ? 'selected-row' : ''}
+                        onClick={() => setSelectedPackage(item)}
+                      >
+                        <td><strong>{item.tracking}</strong></td>
+                        <td>{item.customer}</td>
+                        <td>{item.point}</td>
+                        <td><StatusBadge status={item.status} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {filteredPackages.length === 0 && <div className="empty-state">No se encontraron paquetes.</div>}
+              </section>
+
+              <aside className="detail-card">
+                <div className="detail-header">
+                  <div>
+                    <span className="eyebrow">PAQUETE</span>
+                    <h2>{selectedPackage.tracking}</h2>
+                  </div>
+                  <StatusBadge status={selectedPackage.status} />
+                </div>
+                <div className="detail-section">
+                  <span className="detail-label">Cliente</span>
+                  <strong>{selectedPackage.customer}</strong>
+                </div>
+                <div className="detail-section">
+                  <span className="detail-label">Punto de recogida</span>
+                  <strong><MapPin size={15} /> {selectedPackage.point}</strong>
+                </div>
+                <div className="detail-grid">
+                  <div><span className="detail-label">Recepción</span><strong>{selectedPackage.received}</strong></div>
+                  <div><span className="detail-label">Entrega</span><strong>{selectedPackage.deliveryDate}</strong></div>
+                </div>
+                <div className="detail-section status-section">
+                  <span className="detail-label">Estado logístico</span>
+                  <select
+                    value={selectedPackage.status}
+                    onChange={(event) => {
+                      const nextStatus = event.target.value as PackageStatus
+                      setPackages((current) => current.map((item) => item.id === selectedPackage.id ? { ...item, status: nextStatus } : item))
+                      setSelectedPackage((current) => ({ ...current, status: nextStatus }))
+                    }}
+                  >
+                    {statusOptions.map((status) => <option key={status}>{status}</option>)}
+                  </select>
+                </div>
+                {selectedPackage.status !== 'Entregado' ? (
+                  <button className="verify-button" onClick={() => setShowVerifyModal(true)} disabled={selectedPackage.status !== 'Disponible para recoger'}>
+                    <ClipboardCheck size={18} /> Verificar y entregar
+                  </button>
+                ) : (
+                  <div className="delivered-note"><ClipboardCheck size={17} /> Entrega registrada</div>
+                )}
+              </aside>
+            </div>
+          </div>
+        )}
+
+        {activeNav === 'Puntos de recogida' && (
+          <div className="content">
+            <section className="points-toolbar">
+              <p>{points.length} puntos registrados</p>
+              <button className="primary-button" onClick={() => setShowPointModal(true)}><Plus size={18} /> Crear punto</button>
+            </section>
+            <div className="points-grid">
+              {points.map((point) => (
+                <article className="point-card" key={point.id}>
+                  <div className="point-card-header">
+                    <div className="point-icon"><MapPin size={20} /></div>
+                    <label className="switch">
+                      <input type="checkbox" checked={point.active} onChange={() => setPoints((current) => current.map((item) => item.id === point.id ? { ...item, active: !item.active } : item))} />
+                      <span />
+                    </label>
+                  </div>
+                  <h2>{point.name}</h2>
+                  <span className="locality">{point.localities.join(' y ')}</span>
+                  <div className="point-info"><MapPin size={15} /><span>{point.address}</span></div>
+                  <div className="point-info"><Truck size={15} /><span>{point.hours}</span></div>
+                  <div className="point-footer"><span>{point.packages} pedidos asignados</span><button onClick={() => notify(`Consultando pedidos de ${point.name}`)}>Ver pedidos</button></div>
+                </article>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(activeNav === 'Clientes' || activeNav === 'Configuración') && (
+          <div className="content placeholder"><Package size={30} /><h2>{activeNav}</h2><p>Este módulo está preparado para integrarse con los datos operativos.</p></div>
+        )}
+      </main>
+
+      {showPointModal && (
+        <div className="modal-backdrop" onMouseDown={() => setShowPointModal(false)}>
+          <form className="modal" onSubmit={createPoint} onMouseDown={(event) => event.stopPropagation()}>
+            <div className="modal-header"><div><span className="eyebrow">NUEVO PUNTO</span><h2>Registrar punto de recogida</h2></div><button type="button" className="icon-button" onClick={() => setShowPointModal(false)}><X size={19} /></button></div>
+            <label>Nombre del punto<input name="name" required placeholder="Ej. Punto..." /></label>
+            <label>Localidad<select name="locality" required><option value="both">Chaparra y Puerto Padre</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option></select></label>
+            <label>Dirección<input name="address" required placeholder="Dirección física" /></label>
+            <label>Horario<input name="hours" required placeholder="Ej. Lun–Vie, 8:00–17:00" /></label>
+            <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setShowPointModal(false)}>Cancelar</button><button className="primary-button" type="submit">Crear punto</button></div>
+          </form>
+        </div>
+      )}
+
+      {showVerifyModal && (
+        <div className="modal-backdrop" onMouseDown={() => setShowVerifyModal(false)}>
+          <div className="modal verify-modal" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="modal-header"><div><span className="eyebrow">VERIFICACIÓN</span><h2>Confirmar recogida</h2></div><button className="icon-button" onClick={() => setShowVerifyModal(false)}><X size={19} /></button></div>
+            <p className="verify-copy">Ingrese el código privado proporcionado por el cliente para <strong>{selectedPackage.tracking}</strong>.</p>
+            <label>Código de recogida<input className="code-input" value={verifyCode} onChange={(event) => { setVerifyCode(event.target.value); setVerifyError('') }} placeholder="••••••" autoComplete="off" /></label>
+            {verifyError && <div className="form-error">{verifyError}</div>}
+            <div className="modal-actions"><button className="secondary-button" onClick={() => setShowVerifyModal(false)}>Cancelar</button><button className="verify-button" onClick={verifyDelivery}><ClipboardCheck size={18} /> Confirmar entrega</button></div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+      {showLogin && <AdminLoginModal onClose={() => setShowLogin(false)} onLogin={loginAdmin} error={loginError} busy={loginBusy} />}
+    </div>
+  )
+}
+
+function CustomerAuthModal({
+  mode,
+  onModeChange,
+  onClose,
+  onSuccess,
+}: {
+  mode: 'register' | 'login'
+  onModeChange: (mode: 'register' | 'login') => void
+  onClose: () => void
+  onSuccess: (customer: Customer) => void
+}) {
+  const [fullName, setFullName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [password, setPassword] = useState('')
+  const [passwordConfirmation, setPasswordConfirmation] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (mode === 'register') {
+      if (fullName.trim().split(/\s+/).length < 2) {
+        setError('Escribe tu nombre y apellidos.')
+        return
+      }
+      if (phone.replace(/\D/g, '').length < 7) {
+        setError('Escribe un número de teléfono válido.')
+        return
+      }
+      if (password.length < 8) {
+        setError('La contraseña debe tener al menos 8 caracteres.')
+        return
+      }
+      if (password !== passwordConfirmation) {
+        setError('Las contraseñas no coinciden.')
+        return
+      }
+    }
+
+    setBusy(true)
+    try {
+      const response = await fetch(`/api/customer/${mode}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName, phone, password }),
+      })
+      const result = await response.json() as { customer?: Customer; error?: string }
+      if (!response.ok || !result.customer) {
+        setError(result.error || 'No se pudo acceder a la cuenta.')
+        return
+      }
+      onSuccess(result.customer)
+    } catch {
+      setError('No se pudo conectar con el servicio de cuentas. Inténtalo de nuevo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal login-modal customer-auth-modal" onSubmit={submit} onMouseDown={(event) => event.stopPropagation()}>
+        <div className="modal-header">
+          <div><span className="eyebrow">CUENTA CUPACK</span><h2>{mode === 'register' ? 'Crea tu cuenta' : 'Inicia sesión'}</h2></div>
+          <button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={19} /></button>
+        </div>
+        <p className="verify-copy">{mode === 'register' ? 'Regístrate para solicitar pedidos y consultar su avance desde tu perfil.' : 'Entra para ver tu perfil y el estado de tus pedidos.'}</p>
+        {mode === 'register' && <label>Nombre y apellidos<input autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} required /></label>}
+        <label>Número de teléfono<input type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} required /></label>
+        <label>Contraseña<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
+        {mode === 'register' && <label>Repite la contraseña<input type="password" autoComplete="new-password" value={passwordConfirmation} onChange={(event) => setPasswordConfirmation(event.target.value)} minLength={8} required /></label>}
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancelar</button><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Un momento…' : mode === 'register' ? 'Registrarme' : 'Iniciar sesión'}</button></div>
+        <p className="auth-switch">
+          {mode === 'register' ? '¿Ya tienes cuenta?' : '¿Aún no tienes cuenta?'}
+          <button type="button" onClick={() => { setError(''); onModeChange(mode === 'register' ? 'login' : 'register') }}>{mode === 'register' ? 'Iniciar sesión' : 'Crear cuenta'}</button>
+        </p>
+      </form>
+    </div>
+  )
+}
+
+function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; onBack: () => void; onLogout: () => void }) {
+  const [profile, setProfile] = useState<{ customer: Customer; orders: CustomerOrder[] } | null>(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/customer/me', { credentials: 'same-origin' })
+      .then(async (response) => {
+        const result = await response.json() as { customer?: Customer; orders?: CustomerOrder[]; error?: string }
+        if (!response.ok || !result.customer || !result.orders) {
+          throw new Error(result.error || 'No se pudo cargar el perfil.')
+        }
+        if (active) setProfile({ customer: result.customer, orders: result.orders })
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : 'No se pudo cargar el perfil.')
+      })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  const profileCustomer = profile?.customer ?? customer
+
+  return (
+    <div className="profile-page">
+      <header className="site-header">
+        <a className="site-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={20} /></span><span>CuPack</span></a>
+        <nav className="profile-nav"><button onClick={onBack}>Página principal</button><button onClick={onLogout}>Cerrar sesión</button></nav>
+      </header>
+      <main className="profile-content">
+        <div className="profile-heading"><span className="section-kicker">TU CUENTA CUPACK</span><h1>Hola, {profileCustomer.fullName.split(' ')[0]}</h1><p>Consulta tu información y sigue tus pedidos desde aquí.</p></div>
+        <section className="account-card">
+          <div className="account-card-icon"><Users size={21} /></div>
+          <div className="account-details">
+            <span className="eyebrow">INFORMACIÓN PERSONAL</span>
+            <div className="account-detail"><span>Nombre completo</span><strong>{profileCustomer.fullName}</strong></div>
+            <div className="account-detail"><span>Teléfono de contacto</span><strong>{profileCustomer.phone}</strong></div>
+            <div className="account-detail"><span>Miembro desde</span><strong>{new Date(profileCustomer.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</strong></div>
+          </div>
+        </section>
+        <section className="customer-orders">
+          <div className="orders-heading"><div><span className="section-kicker">HISTORIAL</span><h2>Mis pedidos</h2></div><span>{profile?.orders.length ?? 0} {(profile?.orders.length ?? 0) === 1 ? 'pedido' : 'pedidos'}</span></div>
+          {loading && <div className="profile-message">Cargando tus pedidos…</div>}
+          {error && <div className="profile-message profile-error" role="alert">{error}</div>}
+          {!loading && !error && profile?.orders.length === 0 && (
+            <div className="no-orders"><Package size={26} /><h3>Aún no tienes pedidos</h3><p>Cuando realices un pedido, aquí podrás consultar sus enlaces, destino y estado.</p><button className="hero-primary" onClick={onBack}>Volver e iniciar un pedido <ArrowRight size={16} /></button></div>
+          )}
+          {profile?.orders.map((order) => (
+            <article className="customer-order-card" key={order.id}>
+              <div className="customer-order-top">
+                <div><span className="eyebrow">CÓDIGO DE SEGUIMIENTO</span><h3>{order.tracking}</h3></div>
+                <StatusBadge status={order.status} />
+              </div>
+              <div className="customer-order-meta">
+                <div><span>Localidad</span><strong>{order.locality}</strong></div>
+                <div><span>Punto de recogida</span><strong>{order.pickupPoint}</strong></div>
+                <div><span>Fecha del pedido</span><strong>{new Date(order.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</strong></div>
+              </div>
+              <div className="customer-order-links"><span>Productos de Shein</span>{order.links.map((link, index) => <a key={`${order.id}-${index}`} href={link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>)}</div>
+              {order.status === 'Disponible para recoger' && order.pickupCode && <div className="pickup-code-card"><span>Tu código privado de recogida</span><strong>{order.pickupCode}</strong></div>}
+            </article>
+          ))}
+        </section>
+      </main>
+      <footer className="site-footer"><a className="site-brand footer-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={18} /></span><span>CuPack</span></a><span>Recogida autorizada en Las Tunas, Cuba.</span></footer>
+    </div>
+  )
+}
+
+function AdminLoginModal({
+  onClose,
+  onLogin,
+  error,
+  busy,
+}: {
+  onClose: () => void
+  onLogin: (username: string, password: string) => Promise<void>
+  error: string
+  busy: boolean
+}) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+
+  const submitLogin = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void onLogin(username, password)
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal login-modal" onSubmit={submitLogin} onMouseDown={(event) => event.stopPropagation()}>
+        <div className="modal-header"><div><span className="eyebrow">ACCESO RESTRINGIDO</span><h2>Panel de administración</h2></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={19} /></button></div>
+        <p className="verify-copy">Inicia sesión con las credenciales de administrador.</p>
+        <label>Usuario<input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required /></label>
+        <label>Contraseña<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancelar</button><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Verificando…' : 'Iniciar sesión'}</button></div>
+      </form>
+    </div>
+  )
+}
+
+function HomePage({
+  points,
+  customer,
+  onOpenProfile,
+  onCustomerAuthenticated,
+  onOrderCreated,
+}: {
+  points: PickupPoint[]
+  customer: Customer | null
+  onOpenProfile: () => void
+  onCustomerAuthenticated: (customer: Customer) => void
+  onOrderCreated: () => void
+}) {
+  const [orderOpen, setOrderOpen] = useState(false)
+  const [customerAuthOpen, setCustomerAuthOpen] = useState(false)
+  const [customerAuthMode, setCustomerAuthMode] = useState<'register' | 'login'>('register')
+  const [pendingOrder, setPendingOrder] = useState(false)
+  const [orderStep, setOrderStep] = useState<1 | 2 | 3>(1)
+  const [locality, setLocality] = useState<Locality | ''>('')
+  const [pointId, setPointId] = useState('')
+  const [orderLinks, setOrderLinks] = useState([''])
+  const [savingOrder, setSavingOrder] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [linkError, setLinkError] = useState('')
+  const activePoints = points.filter((point) => point.active)
+  const availablePoints = activePoints.filter((point) => point.localities.includes(locality as Locality))
+
+  const openOrder = () => {
+    setOrderStep(1)
+    setLocality('')
+    setPointId('')
+    setOrderLinks([''])
+    setLinkError('')
+    setOrderOpen(true)
+  }
+
+  const requestOrder = () => {
+    if (!customer) {
+      setPendingOrder(true)
+      setCustomerAuthMode('register')
+      setCustomerAuthOpen(true)
+      return
+    }
+    openOrder()
+  }
+
+  const customerAuthenticated = (nextCustomer: Customer) => {
+    onCustomerAuthenticated(nextCustomer)
+    setCustomerAuthOpen(false)
+    if (pendingOrder) {
+      setPendingOrder(false)
+      openOrder()
+    }
+  }
+
+  const continueOrder = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!locality || !activePoints.some((point) => String(point.id) === pointId)) return
+    setOrderStep(2)
+    setLinkError('')
+  }
+
+  const validateOrderLinks = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setLinkError('')
+
+    if (orderLinks.some((link) => !link.trim())) {
+      setLinkError('Completa cada enlace o elimina los campos vacíos.')
+      return
+    }
+
+    const invalidLink = orderLinks.find((link) => {
+      try {
+        const url = new URL(link.trim())
+        const host = url.hostname.toLowerCase()
+        return !['http:', 'https:'].includes(url.protocol)
+          || !(host === 'shein.com' || host.endsWith('.shein.com'))
+      } catch {
+        return true
+      }
+    })
+
+    if (invalidLink) {
+      setLinkError('Usa enlaces válidos de Shein (shein.com).')
+      return
+    }
+
+    setOrderStep(3)
+  }
+
+  const finishOrder = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!customer || !locality || !pointId) {
+      setLinkError('Inicia sesión y selecciona un punto de recogida.')
+      return
+    }
+    setLinkError('')
+    setSavingOrder(true)
+    try {
+      const response = await fetch('/api/customer/orders', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locality, pickupPointId: Number(pointId), links: orderLinks }),
+      })
+      const result = await response.json() as { order?: CustomerOrder; error?: string }
+      if (!response.ok || !result.order) {
+        setLinkError(result.error || 'No se pudo guardar el pedido.')
+        return
+      }
+      setOrderOpen(false)
+      onOrderCreated()
+    } catch {
+      setLinkError('No se pudo conectar con el sistema de pedidos. Inténtalo de nuevo.')
+    } finally {
+      setSavingOrder(false)
+    }
+  }
+
+  return (
+    <div className="home-page">
+      <header className="site-header">
+        <a className="site-brand" href="#inicio" aria-label="CuPack, inicio">
+          <span className="site-brand-mark"><Package size={20} /></span>
+          <span>CuPack</span>
+        </a>
+        <button className="mobile-menu" aria-label="Abrir menú" onClick={() => setMenuOpen((open) => !open)}><Menu size={21} /></button>
+        <nav className={menuOpen ? 'site-nav open' : 'site-nav'}>
+          <a href="#como-funciona" onClick={() => setMenuOpen(false)}>Cómo funciona</a>
+          <a href="#cobertura" onClick={() => setMenuOpen(false)}>Cobertura</a>
+          {customer
+            ? <button className="nav-order" onClick={() => { setMenuOpen(false); onOpenProfile() }}>Mi perfil</button>
+            : <button className="nav-order" onClick={() => { setMenuOpen(false); setCustomerAuthMode('register'); setCustomerAuthOpen(true) }}>Crear cuenta</button>}
+          {!customer && <button className="admin-entry" onClick={() => { setMenuOpen(false); setCustomerAuthMode('login'); setCustomerAuthOpen(true) }}>Iniciar sesión</button>}
+          <button className="admin-entry" onClick={() => { setMenuOpen(false); requestOrder() }}>Hacer un pedido</button>
+        </nav>
+      </header>
+
+      <main>
+        <section className="home-hero" id="inicio">
+          <div className="hero-copy">
+            <span className="hero-kicker"><span /> RECOGIDA LOCAL EN LAS TUNAS</span>
+            <h1>Tus compras,<br />más cerca de <em>casa.</em></h1>
+            <p>Recibe tus paquetes en el punto de recogida de El Batey, disponible para Chaparra y Puerto Padre. Sin entregas a domicilio.</p>
+            <div className="hero-actions">
+              <button className="hero-primary" onClick={requestOrder}>Iniciar un pedido <ArrowRight size={17} /></button>
+              <a className="hero-secondary" href="#como-funciona">Conoce cómo funciona <ArrowDown size={16} /></a>
+            </div>
+            <div className="hero-locations"><MapPin size={16} /><span>Chaparra</span><i /><span>Puerto Padre</span></div>
+          </div>
+          <div className="hero-art" aria-label="Ilustración de paquete listo para recoger">
+            <div className="art-orbit orbit-one" />
+            <div className="art-orbit orbit-two" />
+            <div className="art-sun" />
+            <div className="art-ground" />
+            <div className="art-pin pin-left"><MapPin size={20} /></div>
+            <div className="art-pin pin-right"><MapPin size={20} /></div>
+            <div className="art-path"><span /><span /><span /></div>
+            <div className="art-package"><div className="package-flap" /><Package size={60} strokeWidth={1.1} /><span>CuPack</span></div>
+            <div className="art-card"><span className="art-check"><Check size={14} /></span><span><strong>Recogida disponible</strong><small>En tu punto autorizado</small></span></div>
+            <div className="art-caption"><Compass size={14} /> LAS TUNAS, CUBA</div>
+          </div>
+        </section>
+
+        <section className="trust-strip" aria-label="Características del servicio">
+          <div><span className="trust-icon"><MapPin size={18} /></span><span><strong>Recogida presencial</strong><small>En punto autorizado</small></span></div>
+          <div><span className="trust-icon"><ShieldCheck size={18} /></span><span><strong>Código privado</strong><small>Para confirmar tu entrega</small></span></div>
+          <div><span className="trust-icon"><Clock3 size={18} /></span><span><strong>Seguimiento</strong><small>Conoce el estado del paquete</small></span></div>
+        </section>
+
+        <section className="how-section" id="como-funciona">
+          <div className="section-heading">
+            <span className="section-kicker">SENCILLO Y CERCA</span>
+            <h2>Así llega a tus manos</h2>
+            <p>Un proceso claro, desde tu pedido hasta el momento de recogerlo.</p>
+          </div>
+          <div className="steps-grid">
+            <article className="step-card"><span className="step-number">01</span><span className="step-icon"><MapPin size={21} /></span><h3>Elige dónde recoger</h3><p>Durante el pedido, selecciona Chaparra o Puerto Padre y un punto habilitado.</p></article>
+            <article className="step-card"><span className="step-number">02</span><span className="step-icon"><Truck size={21} /></span><h3>Sigue tu paquete</h3><p>Consulta el avance con tu código de seguimiento mientras llega a Cuba y al punto.</p></article>
+            <article className="step-card"><span className="step-number">03</span><span className="step-icon"><ClipboardCheck size={21} /></span><h3>Recoge con tu código</h3><p>Cuando esté listo, presenta tu código privado en el punto y confirma la recogida.</p></article>
+          </div>
+        </section>
+
+        <section className="coverage-section" id="cobertura">
+          <div className="coverage-copy">
+            <span className="section-kicker">NUESTRA COBERTURA</span>
+            <h2>Local, sencillo,<br />hecho para ti.</h2>
+            <p>Por ahora, atendemos únicamente estas localidades. En el pedido podrás elegir un punto de recogida que esté activo.</p>
+            <div className="coverage-note"><MapPin size={17} /><span><strong>No ofrecemos entrega a domicilio.</strong><br />Todos los paquetes se recogen presencialmente.</span></div>
+          </div>
+          <div className="coverage-list">
+            <article><span className="coverage-number">01</span><div><h3>Chaparra</h3><p>Jesús Menéndez, Las Tunas, Cuba</p></div><MapPin size={20} /></article>
+            <article><span className="coverage-number">02</span><div><h3>Puerto Padre</h3><p>Las Tunas, Cuba</p></div><MapPin size={20} /></article>
+            <div className="points-status">
+              <span className={activePoints.length ? 'availability-dot on' : 'availability-dot'} />
+              {activePoints.length
+                ? <span><strong>{activePoints[0].name}:</strong> {activePoints[0].address}. {activePoints[0].hours} Atiende Chaparra y Puerto Padre.</span>
+                : 'Los puntos se habilitarán cuando sean registrados por administración.'}
+            </div>
+          </div>
+        </section>
+
+        <section className="home-cta">
+          <div><span className="section-kicker">¿LISTO PARA EMPEZAR?</span><h2>Tu próximo paquete,<br />más cerca.</h2></div>
+          <button className="hero-primary" onClick={requestOrder}>Seleccionar punto de recogida <ArrowRight size={17} /></button>
+        </section>
+      </main>
+
+      <footer className="site-footer">
+        <a className="site-brand footer-brand" href="#inicio"><span className="site-brand-mark"><Package size={18} /></span><span>CuPack</span></a>
+        <span>Recogida autorizada en Las Tunas, Cuba.</span>
+        {customer
+          ? <button onClick={onOpenProfile}>Mi perfil</button>
+          : <button onClick={() => { setCustomerAuthMode('login'); setCustomerAuthOpen(true) }}>Iniciar sesión</button>}
+      </footer>
+
+      {customerAuthOpen && <CustomerAuthModal
+        mode={customerAuthMode}
+        onModeChange={setCustomerAuthMode}
+        onClose={() => { setCustomerAuthOpen(false); setPendingOrder(false) }}
+        onSuccess={customerAuthenticated}
+      />}
+
+      {orderOpen && (
+        <div className="modal-backdrop" onMouseDown={() => setOrderOpen(false)}>
+          <div className="modal order-modal" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="modal-header"><div><span className="eyebrow">PEDIDO · PASO {orderStep} DE 3</span><h2>{orderStep === 1 ? 'Elige dónde recoger' : orderStep === 2 ? 'Añade tus enlaces de Shein' : 'Tus datos de contacto'}</h2></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={() => setOrderOpen(false)}><X size={19} /></button></div>
+            {orderStep === 1 ? (
+              <form onSubmit={continueOrder}>
+                <p className="verify-copy">Selecciona la localidad y el punto de recogida para continuar con tu pedido.</p>
+                <label>Localidad<select value={locality} onChange={(event) => { setLocality(event.target.value as Locality | ''); setPointId('') }} required><option value="" disabled>Selecciona una localidad</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option></select></label>
+                <label>Punto de recogida<select value={pointId} onChange={(event) => setPointId(event.target.value)} required disabled={!locality || !availablePoints.length}><option value="">{locality ? availablePoints.length ? 'Selecciona un punto' : 'No hay puntos activos en esta localidad' : 'Primero selecciona una localidad'}</option>{availablePoints.map((point) => <option value={point.id} key={point.id}>{point.name} · {point.address}</option>)}</select></label>
+                {!availablePoints.length && locality && <div className="no-points-note">Aún no hay puntos habilitados en {locality}. No se puede continuar sin un punto activo.</div>}
+                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setOrderOpen(false)}>Cancelar</button><button className="primary-button" type="submit" disabled={!locality || !pointId || !availablePoints.some((point) => String(point.id) === pointId)}>Continuar</button></div>
+              </form>
+            ) : orderStep === 2 ? (
+              <form onSubmit={validateOrderLinks}>
+                <div className="order-selection-summary">
+                  <MapPin size={16} />
+                  <span><strong>{locality} · {activePoints.find((point) => String(point.id) === pointId)?.name}</strong>{activePoints.find((point) => String(point.id) === pointId)?.address}</span>
+                  <button type="button" onClick={() => setOrderStep(1)}>Editar</button>
+                </div>
+                <p className="verify-copy link-instructions">Pega los enlaces de los productos que quieres comprar. Puedes añadir varios, uno por campo.</p>
+                <div className="order-links-list">
+                  {orderLinks.map((link, index) => (
+                    <div className="order-link-row" key={index}>
+                      <label htmlFor={`shein-link-${index}`}>Enlace {index + 1}<input id={`shein-link-${index}`} type="url" inputMode="url" value={link} onChange={(event) => { setOrderLinks((current) => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item)); setLinkError('') }} placeholder="https://...shein.com/..." required /></label>
+                      {orderLinks.length > 1 && <button className="remove-link" type="button" aria-label={`Eliminar enlace ${index + 1}`} onClick={() => { setOrderLinks((current) => current.filter((_, itemIndex) => itemIndex !== index)); setLinkError('') }}><X size={16} /></button>}
+                    </div>
+                  ))}
+                </div>
+                <button className="add-link" type="button" disabled={orderLinks.length >= 8} onClick={() => { setOrderLinks((current) => [...current, '']); setLinkError('') }}><Plus size={16} /> Añadir otro enlace</button>
+                {linkError && <div className="form-error">{linkError}</div>}
+                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(1); setLinkError('') }}>Volver</button><button className="primary-button" type="submit">Continuar</button></div>
+              </form>
+            ) : null}
+            {orderStep === 3 && (
+              <form onSubmit={finishOrder}>
+                <div className="order-selection-summary">
+                  <MapPin size={16} />
+                  <span><strong>{locality} · {activePoints.find((point) => String(point.id) === pointId)?.name}</strong>{activePoints.find((point) => String(point.id) === pointId)?.address}</span>
+                  <button type="button" onClick={() => { setOrderStep(1); setLinkError('') }}>Editar</button>
+                </div>
+                <div className="contact-heading">
+                  <p className="verify-copy">Déjanos estos datos para poder localizarte y comunicarnos contigo sobre tu pedido.</p>
+                  <span>{orderLinks.length} {orderLinks.length === 1 ? 'enlace de Shein añadido' : 'enlaces de Shein añadidos'}</span>
+                </div>
+                <div className="customer-contact-summary">
+                  <div><span>Nombre completo</span><strong>{customer?.fullName}</strong></div>
+                  <div><span>Teléfono de contacto</span><strong>{customer?.phone}</strong></div>
+                  <button type="button" onClick={() => { setOrderOpen(false); onOpenProfile() }}>Ver perfil</button>
+                </div>
+                {linkError && <div className="form-error" role="alert">{linkError}</div>}
+                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(2); setLinkError('') }}>Volver</button><button className="primary-button" type="submit" disabled={savingOrder}>{savingOrder ? 'Guardando…' : 'Finalizar pedido'}</button></div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function StatusBadge({ status }: { status: PackageStatus }) {
+  const type = status === 'Entregado' ? 'delivered' : status === 'Disponible para recoger' ? 'available' : status === 'En tránsito' || status === 'En traslado' ? 'transit' : 'pending'
+  return <span className={`status-badge ${type}`}><i />{status}</span>
+}
+
+export default App
