@@ -467,6 +467,8 @@ tbody tr:hover { background: #faf8fd; }
 .site-nav a, .admin-entry { color: #3e3549; }
 .site-nav a:hover, .admin-entry:hover { color: #7040cf; }
 .nav-order { background: #7544dc; color: #fff; box-shadow: 0 6px 16px #7544dc30; }
+.install-app-button { min-height: 38px; border: 1px solid #d7c5f5; border-radius: 8px; background: #f4effb; color: #6337b9; padding: 0 12px; font-size: 12px; font-weight: 800; }
+.install-app-button:hover { background: #e9defa; transform: translateY(-1px); }
 .nav-order:hover, .hero-primary:hover { background: #6034bd; }
 .mobile-menu { border-color: #e5deed; background: #fff; color: #2a2035; }
 .home-hero { border-radius: 0 0 28px 28px; background: linear-gradient(125deg, #120e17 4%, #21142f 55%, #3b2164 100%); }

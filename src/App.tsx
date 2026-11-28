@@ -55,6 +55,11 @@ type OrderProductInput = {
   price: string
 }
 
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
+}
+
 type PriceBreakdown = {
   baseCents: number
   markupCents: number
@@ -1131,6 +1136,7 @@ function HomePage({
   const [orderOpen, setOrderOpen] = useState(false)
   const [customerAuthOpen, setCustomerAuthOpen] = useState(false)
   const [customerAuthMode, setCustomerAuthMode] = useState<'register' | 'login'>('register')
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
   const [pendingOrder, setPendingOrder] = useState(false)
   const [orderStep, setOrderStep] = useState<1 | 2 | 3>(1)
   const [locality, setLocality] = useState<Locality | ''>('')
@@ -1142,6 +1148,28 @@ function HomePage({
   const activePoints = points.filter((point) => point.active)
   const availablePoints = activePoints.filter((point) => point.localities.includes(locality as Locality))
   const selectedPickupPoint = activePoints.find((point) => String(point.id) === pointId)
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as InstallPromptEvent)
+    }
+    const handleAppInstalled = () => setInstallPrompt(null)
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+    window.addEventListener('appinstalled', handleAppInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
+  }, [])
+
+  const installApp = async () => {
+    if (!installPrompt) return
+    await installPrompt.prompt()
+    await installPrompt.userChoice
+    setInstallPrompt(null)
+  }
 
   const openOrder = () => {
     setOrderStep(1)
@@ -1270,6 +1298,7 @@ function HomePage({
             : <button className="nav-order" onClick={() => { setMenuOpen(false); setCustomerAuthMode('register'); setCustomerAuthOpen(true) }}>Crear cuenta</button>}
           {!customer && <button className="admin-entry" onClick={() => { setMenuOpen(false); setCustomerAuthMode('login'); setCustomerAuthOpen(true) }}>Iniciar sesión</button>}
           <button className="admin-entry" onClick={() => { setMenuOpen(false); requestOrder() }}>Hacer un pedido</button>
+          {installPrompt && <button className="install-app-button" onClick={installApp}>Instalar app</button>}
         </nav>
       </header>
 
