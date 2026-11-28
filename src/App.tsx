@@ -255,6 +255,13 @@ function formatPrice(cents: number) {
   })
 }
 
+function keepSheinUrl(value: string) {
+  const match = value.match(/https?:\/\/[^\s]+/i)
+  if (!match) return value.trim()
+
+  return match[0].replace(/[),.;]+$/, '')
+}
+
 function App() {
   const [showAdmin, setShowAdmin] = useState(false)
   const [showLogin, setShowLogin] = useState(false)
@@ -1175,19 +1182,27 @@ function HomePage({
     event.preventDefault()
     setLinkError('')
 
-    if (orderProducts.some((product) => !product.link.trim())) {
+    const cleanedProducts = orderProducts.map((product) => ({
+      ...product,
+      link: keepSheinUrl(product.link),
+    }))
+    if (cleanedProducts.some((product, index) => product.link !== orderProducts[index].link)) {
+      setOrderProducts(cleanedProducts)
+    }
+
+    if (cleanedProducts.some((product) => !product.link.trim())) {
       setLinkError('Completa cada enlace o elimina los campos vacíos.')
       return
     }
 
-    if (orderProducts.some((product) => !product.price.trim()
+    if (cleanedProducts.some((product) => !product.price.trim()
       || !Number.isFinite(Number(product.price))
       || Number(product.price) <= 0)) {
       setLinkError('Indica el precio mostrado en Shein para cada producto.')
       return
     }
 
-    const invalidLink = orderProducts.find(({ link }) => {
+    const invalidLink = cleanedProducts.find(({ link }) => {
       try {
         const url = new URL(link.trim())
         const host = url.hostname.toLowerCase()
@@ -1224,7 +1239,7 @@ function HomePage({
       const { error } = await supabase.from('customer_orders').insert({
         user_id: customer.id,
         tracking: `CU-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`,
-        links: orderProducts.map((product) => product.link.trim()),
+        links: orderProducts.map((product) => keepSheinUrl(product.link)),
         prices: orderProducts.map((product) => Number(product.price)),
         locality,
         pickup_point: selectedPoint.address,
@@ -1394,7 +1409,7 @@ function HomePage({
                 <div className="order-links-list">
                   {orderProducts.map((product, index) => (
                     <div className="order-link-row" key={index}>
-                      <label htmlFor={`shein-link-${index}`}>Enlace {index + 1}<input id={`shein-link-${index}`} type="url" inputMode="url" value={product.link} onChange={(event) => { setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, link: event.target.value } : item)); setLinkError('') }} placeholder="https://...shein.com/..." required /></label>
+                      <label htmlFor={`shein-link-${index}`}>Enlace {index + 1}<input id={`shein-link-${index}`} type="url" inputMode="url" value={product.link} onPaste={(event) => { event.preventDefault(); const cleaned = keepSheinUrl(event.clipboardData.getData('text')); setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, link: cleaned } : item)); setLinkError('') }} onChange={(event) => { const cleaned = keepSheinUrl(event.target.value); setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, link: cleaned } : item)); setLinkError('') }} placeholder="https://...shein.com/..." required /></label>
                       <label htmlFor={`shein-price-${index}`}>Precio<input id={`shein-price-${index}`} type="number" inputMode="decimal" min="0.01" step="0.01" value={product.price} onChange={(event) => { setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item)); setLinkError('') }} placeholder="0.00" required /></label>
                       {orderProducts.length > 1 && <button className="remove-link" type="button" aria-label={`Eliminar producto ${index + 1}`} onClick={() => { setOrderProducts((current) => current.filter((_, itemIndex) => itemIndex !== index)); setLinkError('') }}><X size={16} /></button>}
                     </div>
