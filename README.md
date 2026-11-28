@@ -1,4 +1,4 @@
-# CuPack
+# FashionShop
 
 Web app for customer registration, Shein order submission, pickup-point selection, customer order history, and the admin panel.
 

@@ -303,7 +303,7 @@ function App() {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark"><Package size={21} strokeWidth={2.2} /></div>
-          <span>CuPack</span>
+          <span>FashionShop</span>
         </div>
         <nav className="nav">
           {[
@@ -595,7 +595,7 @@ function CustomerAuthModal({
     <div className="modal-backdrop" onMouseDown={onClose}>
       <form className="modal login-modal customer-auth-modal" onSubmit={submit} onMouseDown={(event) => event.stopPropagation()}>
         <div className="modal-header">
-          <div><span className="eyebrow">CUENTA CUPACK</span><h2>{mode === 'register' ? 'Crea tu cuenta' : 'Inicia sesión'}</h2></div>
+          <div><span className="eyebrow">CUENTA FASHIONSHOP</span><h2>{mode === 'register' ? 'Crea tu cuenta' : 'Inicia sesión'}</h2></div>
           <button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={19} /></button>
         </div>
         <p className="verify-copy">{mode === 'register' ? 'Regístrate para solicitar pedidos y consultar su avance desde tu perfil.' : 'Entra con tu teléfono y contraseña para ver tus pedidos.'}</p>
@@ -641,11 +641,11 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
   return (
     <div className="profile-page">
       <header className="site-header">
-        <a className="site-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={20} /></span><span>CuPack</span></a>
+        <a className="site-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={20} /></span><span>FashionShop</span></a>
         <nav className="profile-nav"><button onClick={onBack}>Página principal</button><button onClick={onLogout}>Cerrar sesión</button></nav>
       </header>
       <main className="profile-content">
-        <div className="profile-heading"><span className="section-kicker">TU CUENTA CUPACK</span><h1>Hola, {profileCustomer.fullName.split(' ')[0]}</h1><p>Consulta tu información y sigue tus pedidos desde aquí.</p></div>
+        <div className="profile-heading"><span className="section-kicker">TU CUENTA FASHIONSHOP</span><h1>Hola, {profileCustomer.fullName.split(' ')[0]}</h1><p>Consulta tu información y sigue tus pedidos desde aquí.</p></div>
         <section className="account-card">
           <div className="account-card-icon"><Users size={21} /></div>
           <div className="account-details">
@@ -679,7 +679,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
           ))}
         </section>
       </main>
-      <footer className="site-footer"><a className="site-brand footer-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={18} /></span><span>CuPack</span></a><span>Recogida autorizada en Las Tunas, Cuba.</span></footer>
+      <footer className="site-footer"><a className="site-brand footer-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={18} /></span><span>FashionShop</span></a><span>Recogida autorizada en Las Tunas, Cuba.</span></footer>
     </div>
   )
 }
@@ -838,9 +838,9 @@ function HomePage({
   return (
     <div className="home-page">
       <header className="site-header">
-        <a className="site-brand" href="#inicio" aria-label="CuPack, inicio">
+        <a className="site-brand" href="#inicio" aria-label="FashionShop, inicio">
           <span className="site-brand-mark"><Package size={20} /></span>
-          <span>CuPack</span>
+          <span>FashionShop</span>
         </a>
         <button className="mobile-menu" aria-label="Abrir menú" onClick={() => setMenuOpen((open) => !open)}><Menu size={21} /></button>
         <nav className={menuOpen ? 'site-nav open' : 'site-nav'}>
@@ -874,7 +874,7 @@ function HomePage({
             <div className="art-pin pin-left"><MapPin size={20} /></div>
             <div className="art-pin pin-right"><MapPin size={20} /></div>
             <div className="art-path"><span /><span /><span /></div>
-            <div className="art-package"><div className="package-flap" /><Package size={60} strokeWidth={1.1} /><span>CuPack</span></div>
+            <div className="art-package"><div className="package-flap" /><Package size={60} strokeWidth={1.1} /><span>FashionShop</span></div>
             <div className="art-card"><span className="art-check"><Check size={14} /></span><span><strong>Recogida disponible</strong><small>En tu punto autorizado</small></span></div>
             <div className="art-caption"><Compass size={14} /> LAS TUNAS, CUBA</div>
           </div>
@@ -925,7 +925,7 @@ function HomePage({
       </main>
 
       <footer className="site-footer">
-        <a className="site-brand footer-brand" href="#inicio"><span className="site-brand-mark"><Package size={18} /></span><span>CuPack</span></a>
+        <a className="site-brand footer-brand" href="#inicio"><span className="site-brand-mark"><Package size={18} /></span><span>FashionShop</span></a>
         <span>Recogida autorizada en Las Tunas, Cuba.</span>
         {customer
           ? <button onClick={onOpenProfile}>Mi perfil</button>
