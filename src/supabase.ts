@@ -1,11 +1,9 @@
 import { createClient } from '@supabase/supabase-js'
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+const supabaseUrl = 'https://oweyuzmglsweljncwgjx.supabase.co'
+const supabasePublishableKey = 'sb_publishable_M-ukwqYOZvV6m2S8ItbyvA_EvunECe6'
 
-export const supabase = supabaseUrl && supabaseAnonKey
-  ? createClient(supabaseUrl, supabaseAnonKey)
-  : null
+export const supabase = createClient(supabaseUrl, supabasePublishableKey)
 
 export function phoneToAuthEmail(phone: string) {
   const digits = phone.replace(/\D/g, '')
@@ -13,10 +11,6 @@ export function phoneToAuthEmail(phone: string) {
 }
 
 export async function customerRequest(path: string, init: RequestInit = {}) {
-  if (!supabase) {
-    throw new Error('Configura VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY para habilitar las cuentas.')
-  }
-
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
   if (!data.session) throw new Error('Inicia sesión para continuar.')

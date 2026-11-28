@@ -19,6 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import type { User } from '@supabase/supabase-js'
 import { customerRequest, phoneToAuthEmail, supabase } from './supabase'
 import './App.css'
 
@@ -90,6 +91,13 @@ function getErrorMessage(error: unknown) {
   return null
 }
 
+function customerFromAuthUser(user: User): Customer | null {
+  const fullName = user.user_metadata.full_name
+  const phone = user.user_metadata.contact_phone || user.phone
+  if (typeof fullName !== 'string' || typeof phone !== 'string') return null
+  return { id: user.id, fullName, phone, createdAt: user.created_at }
+}
+
 const initialPackages: PackageItem[] = [
   { id: 1, tracking: 'CU-4829-7156', pickupCode: '7K2M9P', customer: 'Ana Rodríguez', point: 'Sin asignar', received: '26 nov 2026', status: 'Disponible para recoger', deliveryDate: '—' },
   { id: 2, tracking: 'CU-7310-2844', pickupCode: 'D4LX82', customer: 'Carlos Pérez', point: 'Sin asignar', received: '25 nov 2026', status: 'En traslado', deliveryDate: '—' },
@@ -135,26 +143,12 @@ function App() {
   const [toast, setToast] = useState('')
 
   useEffect(() => {
-    if (!supabase) return
     let active = true
     const subscription = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!session) {
-        setCustomer(null)
-        return
-      }
-      void fetch('/api/customer/session', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      }).then(async (response) => {
-        const result = await response.json() as { customer?: Customer; error?: string }
-        if (!response.ok || !result.customer) {
-          if (response.status !== 401) throw new Error(result.error || 'No se pudo cargar la sesión.')
-          if (active) setCustomer(null)
-          return
-        }
-        if (active) setCustomer(result.customer)
-      }).catch((error: unknown) => {
-        if (active) console.error('No se pudo validar la sesión del cliente:', error)
-      })
+      if (!active) return
+      const nextCustomer = session ? customerFromAuthUser(session.user) : null
+      if (session && !nextCustomer) console.error('La sesión de Supabase no contiene el perfil del cliente.')
+      setCustomer(nextCustomer)
     })
     return () => {
       active = false
@@ -235,7 +229,6 @@ function App() {
 
   const logoutCustomer = async () => {
     try {
-      if (!supabase) throw new Error('Supabase no está configurado.')
       const { error } = await supabase.auth.signOut()
       if (error) throw error
       setCustomer(null)
@@ -546,12 +539,7 @@ function CustomerAuthModal({
     }
 
     setBusy(true)
-    let requestStage = 'Supabase Auth'
     try {
-      if (!supabase) {
-        setError('El acceso no está configurado. Añade la URL y la clave pública de Supabase al archivo .env.local.')
-        return
-      }
       const authResult = mode === 'register'
         ? await supabase.auth.signUp({
           email: phoneToAuthEmail(normalizedPhone),
@@ -586,20 +574,18 @@ function CustomerAuthModal({
         setError('Supabase no inició la sesión. Habilita Email y desactiva Confirm email en Authentication > Sign In / Providers.')
         return
       }
-      requestStage = 'la API local'
-      const response = await customerRequest('/api/customer/session')
-      const result = await response.json() as { customer?: Customer; error?: string }
-      if (!response.ok || !result.customer) {
-        setError(result.error || 'No se pudo acceder a la cuenta.')
+      const nextCustomer = authResult.data.user
+        ? customerFromAuthUser(authResult.data.user)
+        : null
+      if (!nextCustomer) {
+        setError('La cuenta no contiene un nombre y un teléfono válidos.')
         return
       }
-      onSuccess(result.customer)
+      onSuccess(nextCustomer)
     } catch (cause: unknown) {
       const message = getErrorMessage(cause)
-      console.error(`Falló la solicitud de cuenta en ${requestStage}:`, message || 'Error sin mensaje.')
-      setError(requestStage === 'la API local'
-        ? `Supabase inició la sesión, pero no se pudo conectar con la API local. Ejecuta npm.cmd run dev. ${message || ''}`.trim()
-        : `No se pudo conectar con Supabase Auth. ${message || 'Revisa la conexión e inténtalo de nuevo.'}`)
+      console.error('Falló la autenticación del cliente:', message || 'Error sin mensaje.')
+      setError(message || 'No se pudo conectar con Supabase Auth. Revisa la conexión e inténtalo de nuevo.')
     } finally {
       setBusy(false)
     }
