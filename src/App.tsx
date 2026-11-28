@@ -19,6 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { customerRequest, supabase } from './supabase'
 import './App.css'
 
 type PackageStatus =
@@ -72,6 +73,14 @@ type CustomerOrder = {
   pickupCode?: string
 }
 
+function toE164Phone(value: string) {
+  const trimmed = value.trim()
+  const digits = trimmed.replace(/\D/g, '')
+  if (trimmed.startsWith('+')) return `+${digits}`
+  if (trimmed.startsWith('00')) return `+${digits.slice(2)}`
+  return digits.length === 8 ? `+53${digits}` : `+${digits}`
+}
+
 const initialPackages: PackageItem[] = [
   { id: 1, tracking: 'CU-4829-7156', pickupCode: '7K2M9P', customer: 'Ana Rodríguez', point: 'Sin asignar', received: '26 nov 2026', status: 'Disponible para recoger', deliveryDate: '—' },
   { id: 2, tracking: 'CU-7310-2844', pickupCode: 'D4LX82', customer: 'Carlos Pérez', point: 'Sin asignar', received: '25 nov 2026', status: 'En traslado', deliveryDate: '—' },
@@ -117,16 +126,31 @@ function App() {
   const [toast, setToast] = useState('')
 
   useEffect(() => {
+    if (!supabase) return
     let active = true
-    fetch('/api/customer/session', { credentials: 'same-origin' })
-      .then(async (response) => {
-        if (!active || response.status === 401) return
-        if (!response.ok) throw new Error('No se pudo cargar la sesión.')
-        const result = await response.json() as { customer: Customer }
+    const subscription = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        setCustomer(null)
+        return
+      }
+      void fetch('/api/customer/session', {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      }).then(async (response) => {
+        const result = await response.json() as { customer?: Customer; error?: string }
+        if (!response.ok || !result.customer) {
+          if (response.status !== 401) throw new Error(result.error || 'No se pudo cargar la sesión.')
+          if (active) setCustomer(null)
+          return
+        }
         if (active) setCustomer(result.customer)
+      }).catch((error: unknown) => {
+        if (active) console.error('No se pudo validar la sesión del cliente:', error)
       })
-      .catch(() => undefined)
-    return () => { active = false }
+    })
+    return () => {
+      active = false
+      subscription.data.subscription.unsubscribe()
+    }
   }, [])
 
   const filteredPackages = useMemo(() => packages.filter((item) => {
@@ -202,8 +226,9 @@ function App() {
 
   const logoutCustomer = async () => {
     try {
-      const response = await fetch('/api/customer/logout', { method: 'POST', credentials: 'same-origin' })
-      if (!response.ok) throw new Error('No se pudo cerrar la sesión.')
+      if (!supabase) throw new Error('Supabase no está configurado.')
+      const { error } = await supabase.auth.signOut()
+      if (error) throw error
       setCustomer(null)
       setShowCustomerProfile(false)
     } catch {
@@ -512,20 +537,41 @@ function CustomerAuthModal({
 
     setBusy(true)
     try {
-      const response = await fetch(`/api/customer/${mode}`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName, phone, password }),
-      })
+      if (!supabase) {
+        setError('El acceso no está configurado. Añade la URL y la clave pública de Supabase al archivo .env.local.')
+        return
+      }
+      const normalizedPhone = toE164Phone(phone)
+      if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
+        setError('Escribe un teléfono válido con su código de país.')
+        return
+      }
+      const authResult = mode === 'register'
+        ? await supabase.auth.signUp({
+          phone: normalizedPhone,
+          password,
+          options: { data: { full_name: fullName.trim().replace(/\s+/g, ' ') } },
+        })
+        : await supabase.auth.signInWithPassword({ phone: normalizedPhone, password })
+      if (authResult.error) {
+        setError(mode === 'login'
+          ? 'Teléfono o contraseña incorrectos.'
+          : `No se pudo crear la cuenta: ${authResult.error.message}`)
+        return
+      }
+      if (!authResult.data.session) {
+        setError('Supabase no inició la sesión. Para acceder sin SMS, desactiva la confirmación de teléfono en Authentication > Sign In / Providers > Phone.')
+        return
+      }
+      const response = await customerRequest('/api/customer/session')
       const result = await response.json() as { customer?: Customer; error?: string }
       if (!response.ok || !result.customer) {
         setError(result.error || 'No se pudo acceder a la cuenta.')
         return
       }
       onSuccess(result.customer)
-    } catch {
-      setError('No se pudo conectar con el servicio de cuentas. Inténtalo de nuevo.')
+    } catch (cause: unknown) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo conectar con el servicio de cuentas. Inténtalo de nuevo.')
     } finally {
       setBusy(false)
     }
@@ -561,7 +607,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
 
   useEffect(() => {
     let active = true
-    fetch('/api/customer/me', { credentials: 'same-origin' })
+    customerRequest('/api/customer/me')
       .then(async (response) => {
         const result = await response.json() as { customer?: Customer; orders?: CustomerOrder[]; error?: string }
         if (!response.ok || !result.customer || !result.orders) {
@@ -756,9 +802,8 @@ function HomePage({
     setLinkError('')
     setSavingOrder(true)
     try {
-      const response = await fetch('/api/customer/orders', {
+      const response = await customerRequest('/api/customer/orders', {
         method: 'POST',
-        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ locality, pickupPointId: Number(pointId), links: orderLinks }),
       })

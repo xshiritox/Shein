@@ -10,7 +10,6 @@ const failedAttemptWindowMs = 15 * 60 * 1000
 const maxFailedAttempts = 5
 const maxRequestBytes = 16384
 const sessions = new Map()
-const customerSessions = new Map()
 const failedAttempts = new Map()
 const scryptOptions = { N: 32768, r: 8, p: 1, maxmem: 128 * 1024 * 1024 }
 const dataDirectory = fileURLToPath(new URL('./.data/', import.meta.url))
@@ -50,10 +49,23 @@ mkdirSync(dataDirectory, { recursive: true })
 
 let store = { users: [], orders: [] }
 if (existsSync(dataFile)) {
-  store = JSON.parse(readFileSync(dataFile, 'utf8'))
-  if (!Array.isArray(store.users) || !Array.isArray(store.orders)) {
+  const savedData = JSON.parse(readFileSync(dataFile, 'utf8'))
+  if (!Array.isArray(savedData.orders)) {
     throw new Error('The local customer data file has an invalid format.')
   }
+  const savedUsers = Array.isArray(savedData.users) ? savedData.users : []
+  store = {
+    users: savedUsers
+      .filter((user) => typeof user.id === 'string' && typeof user.phone === 'string')
+      .map((user) => ({
+        id: user.id,
+        fullName: typeof user.fullName === 'string' ? user.fullName : '',
+        phone: user.phone,
+        createdAt: typeof user.createdAt === 'string' ? user.createdAt : '',
+      })),
+    orders: savedData.orders,
+  }
+  if (savedUsers.length > 0) saveStore()
 }
 
 function saveStore() {
@@ -122,39 +134,73 @@ function sessionCookie(token, maxAge) {
   return `cupack_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`
 }
 
-function customerCookie(token, maxAge) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
-  return `cupack_customer=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`
-}
-
-function publicCustomer(user) {
-  return { id: user.id, fullName: user.fullName, phone: user.phone, createdAt: user.createdAt }
-}
-
-function getCustomerToken(request) {
-  const cookie = request.headers.cookie?.split(';').map((part) => part.trim())
-    .find((part) => part.startsWith('cupack_customer='))
-  return cookie?.slice('cupack_customer='.length)
-}
-
-function getCustomer(request) {
-  const token = getCustomerToken(request)
-  if (!token) return null
-  const session = customerSessions.get(token)
-  if (!session) return null
-  if (session.expiresAt <= Date.now()) {
-    customerSessions.delete(token)
+async function getCustomer(request, response) {
+  const accessToken = /^Bearer ([^\s]+)$/.exec(request.headers.authorization || '')?.[1]
+  if (!accessToken) {
+    sendJson(response, 401, { error: 'Inicia sesión para continuar.' })
     return null
   }
-  return store.users.find((user) => user.id === session.userId) || null
-}
 
-function issueCustomerSession(user, response) {
-  const token = randomBytes(32).toString('base64url')
-  customerSessions.set(token, { userId: user.id, expiresAt: Date.now() + sessionLifetimeMs })
-  sendJson(response, 200, { customer: publicCustomer(user) }, {
-    'Set-Cookie': customerCookie(token, Math.floor(sessionLifetimeMs / 1000)),
-  })
+  const supabaseUrl = process.env.VITE_SUPABASE_URL
+  const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY
+  if (!supabaseUrl || !supabaseAnonKey) {
+    sendJson(response, 503, { error: 'El servicio de cuentas no está configurado.' })
+    return null
+  }
+
+  try {
+    const authResponse = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/user`, {
+      headers: {
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: AbortSignal.timeout(10000),
+    })
+    if (authResponse.status === 401 || authResponse.status === 403) {
+      sendJson(response, 401, { error: 'Tu sesión ha caducado. Inicia sesión de nuevo.' })
+      return null
+    }
+    if (!authResponse.ok) {
+      throw new Error(`Supabase Auth returned ${authResponse.status}.`)
+    }
+
+    const user = await authResponse.json()
+    const fullName = user.user_metadata?.full_name
+    if (typeof user.id !== 'string' || typeof user.phone !== 'string' || typeof fullName !== 'string') {
+      sendJson(response, 403, { error: 'La cuenta no tiene un perfil de cliente válido.' })
+      return null
+    }
+    const customer = {
+      id: user.id,
+      fullName,
+      phone: user.phone,
+      createdAt: user.created_at,
+    }
+    const phoneDigits = customer.phone.replace(/\D/g, '')
+    const phoneKey = phoneDigits.length === 11 && phoneDigits.startsWith('53')
+      ? phoneDigits.slice(2)
+      : phoneDigits
+    const legacyUser = store.users.find((savedUser) => {
+      if (savedUser.id === customer.id) return false
+      const savedDigits = savedUser.phone.replace(/\D/g, '')
+      const savedPhoneKey = savedDigits.length === 11 && savedDigits.startsWith('53')
+        ? savedDigits.slice(2)
+        : savedDigits
+      return savedPhoneKey === phoneKey
+    })
+    if (legacyUser) {
+      for (const order of store.orders) {
+        if (order.userId === legacyUser.id) order.userId = customer.id
+      }
+      store.users = store.users.filter((savedUser) => savedUser.id !== legacyUser.id)
+      saveStore()
+    }
+    return customer
+  } catch (error) {
+    console.error('Could not validate the Supabase customer session:', error)
+    sendJson(response, 503, { error: 'No se pudo validar la sesión. Inténtalo de nuevo.' })
+    return null
+  }
 }
 
 function safeOrder(order) {
@@ -197,111 +243,15 @@ const server = createServer(async (request, response) => {
   }
 
   if (request.url === '/api/customer/session' && request.method === 'GET') {
-    const user = getCustomer(request)
-    if (!user) {
-      sendJson(response, 401, { authenticated: false })
-      return
-    }
-    sendJson(response, 200, { authenticated: true, customer: publicCustomer(user) })
-    return
-  }
-
-  if (request.url === '/api/customer/logout' && request.method === 'POST') {
-    const token = getCustomerToken(request)
-    if (token) customerSessions.delete(token)
-    sendJson(response, 200, { authenticated: false }, {
-      'Set-Cookie': customerCookie('', 0),
-    })
-    return
-  }
-
-  if (request.url === '/api/customer/register' && request.method === 'POST') {
-    try {
-      const body = await readJson(request)
-      const fullName = typeof body.fullName === 'string' ? body.fullName.trim().replace(/\s+/g, ' ') : ''
-      const phone = typeof body.phone === 'string' ? body.phone.replace(/\D/g, '') : ''
-      const password = typeof body.password === 'string' ? body.password : ''
-
-      if (fullName.length > 120 || fullName.split(' ').length < 2) {
-        sendJson(response, 400, { error: 'Escribe tu nombre y apellidos.' })
-        return
-      }
-      if (phone.length < 7 || phone.length > 15) {
-        sendJson(response, 400, { error: 'Escribe un número de teléfono válido.' })
-        return
-      }
-      if (password.length < 8 || password.length > 1024) {
-        sendJson(response, 400, { error: 'La contraseña debe tener al menos 8 caracteres.' })
-        return
-      }
-      if (store.users.some((user) => user.phone === phone)) {
-        sendJson(response, 409, { error: 'Ya existe una cuenta con ese teléfono. Inicia sesión.' })
-        return
-      }
-
-      const salt = randomBytes(16)
-      const passwordHash = await scrypt(password, salt, 64, scryptOptions)
-      const user = {
-        id: randomUUID(),
-        fullName,
-        phone,
-        passwordSalt: salt.toString('hex'),
-        passwordHash: Buffer.from(passwordHash).toString('hex'),
-        createdAt: new Date().toISOString(),
-      }
-      store.users.push(user)
-      saveStore()
-      issueCustomerSession(user, response)
-    } catch (error) {
-      sendJson(response, error.status || 500, {
-        error: error.status ? error.message : 'No se pudo completar el registro.',
-      })
-    }
-    return
-  }
-
-  if (request.url === '/api/customer/login' && request.method === 'POST') {
-    const clientAddress = request.socket.remoteAddress || 'unknown'
-    const now = Date.now()
-    let attempt = failedAttempts.get(`customer:${clientAddress}`)
-    if (!attempt || attempt.resetAt <= now) {
-      attempt = { count: 0, resetAt: now + failedAttemptWindowMs }
-      failedAttempts.set(`customer:${clientAddress}`, attempt)
-    }
-    if (attempt.count >= maxFailedAttempts) {
-      sendJson(response, 429, { error: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.' })
-      return
-    }
-    try {
-      const body = await readJson(request)
-      const phone = typeof body.phone === 'string' ? body.phone.replace(/\D/g, '') : ''
-      const password = typeof body.password === 'string' ? body.password.slice(0, 1024) : ''
-      const user = store.users.find((entry) => entry.phone === phone)
-      const salt = user ? Buffer.from(user.passwordSalt, 'hex') : randomBytes(16)
-      const submittedHash = await scrypt(password, salt, 64, scryptOptions)
-      const expectedHash = user ? Buffer.from(user.passwordHash, 'hex') : randomBytes(64)
-      const passwordMatches = timingSafeEqual(submittedHash, expectedHash)
-      if (!user || !passwordMatches) {
-        attempt.count += 1
-        sendJson(response, 401, { error: 'Teléfono o contraseña incorrectos.' })
-        return
-      }
-      failedAttempts.delete(`customer:${clientAddress}`)
-      issueCustomerSession(user, response)
-    } catch (error) {
-      sendJson(response, error.status || 400, {
-        error: error.status ? error.message : 'No se pudo iniciar sesión.',
-      })
-    }
+    const user = await getCustomer(request, response)
+    if (!user) return
+    sendJson(response, 200, { authenticated: true, customer: user })
     return
   }
 
   if (request.url === '/api/customer/me' && request.method === 'GET') {
-    const user = getCustomer(request)
-    if (!user) {
-      sendJson(response, 401, { error: 'Inicia sesión para ver tu perfil.' })
-      return
-    }
+    const user = await getCustomer(request, response)
+    if (!user) return
     const orders = store.orders
       .filter((order) => order.userId === user.id)
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
@@ -311,11 +261,8 @@ const server = createServer(async (request, response) => {
   }
 
   if (request.url === '/api/customer/orders' && request.method === 'POST') {
-    const user = getCustomer(request)
-    if (!user) {
-      sendJson(response, 401, { error: 'Inicia sesión antes de realizar un pedido.' })
-      return
-    }
+    const user = await getCustomer(request, response)
+    if (!user) return
     try {
       const body = await readJson(request)
       const localities = ['Chaparra', 'Puerto Padre']

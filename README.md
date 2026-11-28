@@ -12,9 +12,23 @@ Requirements: Node.js and npm.
 4. Open `http://127.0.0.1:5173`.
 5. To sign in as the administrator, open `http://127.0.0.1:5173/admin`. The public homepage does not show an admin-access button.
 
-The development command starts both the Vite website and the local API. Customer accounts and orders are stored in `.data/cupack.json`, which is also excluded from version control. Passwords are stored as scrypt hashes. Customer sessions use HTTP-only cookies.
+The development command starts both the Vite website and the local API. Customer accounts are managed by Supabase Auth; orders are stored in `.data/cupack.json`, which is excluded from version control. Customer API requests validate their Supabase access token.
 
-Customer registration requires full name, phone number, and a password of at least eight characters. Customers sign in with their phone and password. Orders are associated with the signed-in customer and appear in that customer's profile.
+## Supabase customer accounts
+
+1. In Supabase, enable the Phone provider and disable phone confirmation so customers can register and sign in without an SMS code.
+2. Create `.env.local` in the project root and add your project's URL and public anon/publishable key:
+
+   ```text
+   VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+   VITE_SUPABASE_ANON_KEY=YOUR_PUBLIC_ANON_OR_PUBLISHABLE_KEY
+   ```
+
+3. Restart the development server after changing `.env.local`.
+
+Customer registration requires full name, phone number, and a password of at least eight characters. Eight-digit Cuban numbers are automatically prefixed with `+53`; other numbers should include their country code. Customers sign in with their phone and password. Orders are associated with the Supabase user ID and appear in that customer's profile.
+
+Existing local accounts must register again in Supabase using the same phone number. Their previous orders are reassociated with the new Supabase account when they first sign in.
 
 ## Administrator credentials
 
