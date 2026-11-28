@@ -570,7 +570,9 @@ function CustomerAuthModal({
       if (authResult.error) {
         const message = authResult.error.message.toLowerCase()
         if (mode === 'login') {
-          setError('Teléfono o contraseña incorrectos.')
+          setError(message.includes('failed to fetch') || message.includes('network')
+            ? `No se pudo conectar con Supabase Auth: ${authResult.error.message}`
+            : 'Teléfono o contraseña incorrectos.')
         } else if (message.includes('email signups are disabled')) {
           setError('El proveedor interno de autenticación está deshabilitado. Habilita Email en Authentication > Sign In / Providers.')
         } else if (message.includes('already registered') || message.includes('already been registered')) {
@@ -595,7 +597,9 @@ function CustomerAuthModal({
     } catch (cause: unknown) {
       const message = getErrorMessage(cause)
       console.error(`Falló la solicitud de cuenta en ${requestStage}:`, message || 'Error sin mensaje.')
-      setError(message || `No se pudo conectar con ${requestStage}. Revisa la conexión e inténtalo de nuevo.`)
+      setError(requestStage === 'la API local'
+        ? `Supabase inició la sesión, pero no se pudo conectar con la API local. Ejecuta npm.cmd run dev. ${message || ''}`.trim()
+        : `No se pudo conectar con Supabase Auth. ${message || 'Revisa la conexión e inténtalo de nuevo.'}`)
     } finally {
       setBusy(false)
     }
