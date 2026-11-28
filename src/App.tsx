@@ -1070,7 +1070,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
           ))}
         </section>
       </main>
-      <footer className="site-footer"><a className="site-brand footer-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={18} /></span><span>FashionShop</span></a><span>Recogida autorizada en Las Tunas, Cuba.</span></footer>
+      <footer className="site-footer"><a className="site-brand footer-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={18} /></span><span>FashionShop</span></a><span>Recogida autorizada en Jesus Menendez</span></footer>
     </div>
   )
 }
@@ -1261,7 +1261,7 @@ function HomePage({
       <main>
         <section className="home-hero" id="inicio">
           <div className="hero-copy">
-            <span className="hero-kicker"><span /> RECOGIDA LOCAL EN LAS TUNAS</span>
+            <span className="hero-kicker"><span /> RECOGIDA LOCAL EN JESUS MENENDEZ</span>
             <h1>Tus compras,<br />más cerca de <em>casa.</em></h1>
             <p>Recibe tus paquetes en el punto de recogida de El Batey, disponible para Chaparra y Puerto Padre. Sin entregas a domicilio.</p>
             <div className="hero-actions">
@@ -1357,7 +1357,7 @@ function HomePage({
 
       <footer className="site-footer">
         <a className="site-brand footer-brand" href="#inicio"><span className="site-brand-mark"><Package size={18} /></span><span>FashionShop</span></a>
-        <span>Recogida autorizada en Las Tunas, Cuba.</span>
+        <span>Recogida autorizada en Jesus Menendez</span>
         {customer
           ? <button onClick={onOpenProfile}>Mi perfil</button>
           : <button onClick={() => { setCustomerAuthMode('login'); setCustomerAuthOpen(true) }}>Iniciar sesión</button>}
