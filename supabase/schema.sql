@@ -4,6 +4,7 @@ create table if not exists public.customer_orders (
   tracking text not null unique,
   links text[] not null check (cardinality(links) between 1 and 8),
   prices numeric[],
+  product_details text[] not null default '{}',
   locality text not null check (locality in ('Chaparra', 'Puerto Padre')),
   pickup_point text not null,
   status text not null default 'Pendiente de compra'
@@ -23,6 +24,21 @@ create table if not exists public.customer_orders (
 
 alter table public.customer_orders
   add column if not exists prices numeric[];
+alter table public.customer_orders
+  add column if not exists product_details text[] not null default '{}';
+
+update public.customer_orders
+set product_details = array_fill(''::text, array[cardinality(links)])
+where cardinality(product_details) is distinct from cardinality(links);
+
+alter table public.customer_orders
+  drop constraint if exists customer_orders_product_details_match_links;
+alter table public.customer_orders
+  add constraint customer_orders_product_details_match_links
+  check (
+    cardinality(product_details) = cardinality(links)
+    and array_position(product_details, null) is null
+  );
 
 alter table public.customer_orders
   drop constraint if exists customer_orders_price_details_match_links;
@@ -70,6 +86,7 @@ grant select (
   tracking,
   links,
   prices,
+  product_details,
   locality,
   pickup_point,
   status,
@@ -81,6 +98,7 @@ grant insert (
   tracking,
   links,
   prices,
+  product_details,
   locality,
   pickup_point
 ) on table public.customer_orders to authenticated;
@@ -141,6 +159,7 @@ returns table (
   tracking text,
   links text[],
   prices numeric[],
+  product_details text[],
   customer_name text,
   customer_phone text,
   pickup_point text,
@@ -169,6 +188,7 @@ begin
     orders.tracking,
     orders.links,
     orders.prices,
+    orders.product_details,
     coalesce(users.raw_user_meta_data ->> 'full_name', users.email, 'Cliente'),
     coalesce(users.raw_user_meta_data ->> 'contact_phone', users.phone, ''),
     orders.pickup_point,

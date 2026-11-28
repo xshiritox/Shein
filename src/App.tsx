@@ -48,11 +48,14 @@ type PackageItem = {
 type CustomerOrderProduct = {
   link: string
   price: number | null
+  details: string
 }
 
 type OrderProductInput = {
   link: string
   price: string
+  details: string
+  detailsOpen: boolean
 }
 
 type InstallPromptEvent = Event & {
@@ -185,10 +188,16 @@ function isValidPriceArray(value: unknown): value is number[] {
     && value.every((item) => typeof item === 'number' && Number.isFinite(item) && item > 0)
 }
 
-function mapOrderProducts(links: unknown, prices: unknown): CustomerOrderProduct[] {
+function mapOrderProducts(links: unknown, prices: unknown, details: unknown = null): CustomerOrderProduct[] {
   if (!isStringArray(links)) throw new Error('Los enlaces del pedido no tienen un formato válido.')
+  const productDetails = details === null || details === undefined
+    ? links.map(() => '')
+    : isStringArray(details) && details.length === links.length
+      ? details
+      : null
+  if (!productDetails) throw new Error('Los detalles de los productos no tienen un formato válido.')
   if (prices === null) {
-    return links.map((link) => ({ link, price: null }))
+    return links.map((link, index) => ({ link, price: null, details: productDetails[index] }))
   }
   if (
     !isValidPriceArray(prices)
@@ -199,6 +208,7 @@ function mapOrderProducts(links: unknown, prices: unknown): CustomerOrderProduct
   return links.map((link, index) => ({
     link,
     price: prices[index],
+    details: productDetails[index],
   }))
 }
 
@@ -207,7 +217,7 @@ function mapAdminOrder(value: unknown): PackageItem {
     throw new Error('Supabase devolvió un pedido con formato no válido.')
   }
   const row = value as Record<string, unknown>
-  const products = mapOrderProducts(row.links, row.prices)
+  const products = mapOrderProducts(row.links, row.prices, row.product_details)
   const status = typeof row.status === 'string'
     ? statusOptions.find((option) => option === row.status)
     : undefined
@@ -701,10 +711,13 @@ function App() {
                       <strong><MapPin size={15} /> {selectedPackage.point}</strong>
                     </div>
                     <div className="detail-section admin-order-products">
-                      <span className="detail-label">Productos y precios</span>
+                      <span className="detail-label">Productos, precios e información</span>
                       {selectedPackage.products.map((product, index) => (
                         <div className="admin-order-product" key={`${selectedPackage.id}-${index}`}>
-                          <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1}</a>
+                          <div className="admin-order-product-info">
+                            <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1}</a>
+                            {product.details && <span className="product-details">{product.details}</span>}
+                          </div>
                           {product.price !== null && (
                             <strong>
                               Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
@@ -990,7 +1003,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
         try {
           const { data, error: queryError } = await supabase
             .from('customer_orders')
-            .select('id, tracking, links, prices, locality, pickup_point, status, created_at, delivery_date')
+            .select('id, tracking, links, prices, product_details, locality, pickup_point, status, created_at, delivery_date')
             .order('created_at', { ascending: false })
           if (queryError) throw queryError
 
@@ -1004,7 +1017,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
             return {
               id: row.id,
               tracking: row.tracking,
-              products: mapOrderProducts(row.links, row.prices),
+              products: mapOrderProducts(row.links, row.prices, row.product_details),
               locality: row.locality,
               pickupPoint: row.pickup_point,
               status: row.status,
@@ -1066,7 +1079,10 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                 <span>Productos de Shein</span>
                 {order.products.map((product, index) => (
                   <div className="customer-order-product" key={`${order.id}-${index}`}>
-                    <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>
+                    <div className="customer-order-product-info">
+                      <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>
+                      {product.details && <span className="product-details">{product.details}</span>}
+                    </div>
                     {product.price !== null && (
                       <strong>
                         Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
@@ -1141,7 +1157,7 @@ function HomePage({
   const [orderStep, setOrderStep] = useState<1 | 2 | 3>(1)
   const [locality, setLocality] = useState<Locality | ''>('')
   const [pointId, setPointId] = useState('')
-  const [orderProducts, setOrderProducts] = useState<OrderProductInput[]>([{ link: '', price: '' }])
+  const [orderProducts, setOrderProducts] = useState<OrderProductInput[]>([{ link: '', price: '', details: '', detailsOpen: false }])
   const [savingOrder, setSavingOrder] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [linkError, setLinkError] = useState('')
@@ -1175,7 +1191,7 @@ function HomePage({
     setOrderStep(1)
     setLocality('')
     setPointId('')
-    setOrderProducts([{ link: '', price: '' }])
+    setOrderProducts([{ link: '', price: '', details: '', detailsOpen: false }])
     setLinkError('')
     setOrderOpen(true)
   }
@@ -1269,6 +1285,7 @@ function HomePage({
         tracking: `CU-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`,
         links: orderProducts.map((product) => keepSheinUrl(product.link)),
         prices: orderProducts.map((product) => Number(product.price)),
+        product_details: orderProducts.map((product) => product.details.trim()),
         locality,
         pickup_point: selectedPoint.address,
       })
@@ -1437,14 +1454,38 @@ function HomePage({
                 <p className="verify-copy link-instructions">Pega el enlace de cada producto e indica el precio que aparece en Shein.</p>
                 <div className="order-links-list">
                   {orderProducts.map((product, index) => (
-                    <div className="order-link-row" key={index}>
+                    <div className="order-product-entry" key={index}>
+                      <div className="order-link-row">
                       <label htmlFor={`shein-link-${index}`}>Enlace {index + 1}<input id={`shein-link-${index}`} type="url" inputMode="url" value={product.link} onPaste={(event) => { event.preventDefault(); const cleaned = keepSheinUrl(event.clipboardData.getData('text')); setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, link: cleaned } : item)); setLinkError('') }} onChange={(event) => { const cleaned = keepSheinUrl(event.target.value); setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, link: cleaned } : item)); setLinkError('') }} placeholder="https://...shein.com/..." required /></label>
                       <label htmlFor={`shein-price-${index}`}>Precio<input id={`shein-price-${index}`} type="number" inputMode="decimal" min="0.01" step="0.01" value={product.price} onChange={(event) => { setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item)); setLinkError('') }} placeholder="0.00" required /></label>
                       {orderProducts.length > 1 && <button className="remove-link" type="button" aria-label={`Eliminar producto ${index + 1}`} onClick={() => { setOrderProducts((current) => current.filter((_, itemIndex) => itemIndex !== index)); setLinkError('') }}><X size={16} /></button>}
+                      </div>
+                      <button
+                        className="product-details-toggle"
+                        type="button"
+                        aria-expanded={product.detailsOpen}
+                        aria-controls={`shein-details-${index}`}
+                        onClick={() => setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, detailsOpen: !item.detailsOpen } : item))}
+                      >
+                        {product.detailsOpen ? 'Ocultar información' : product.details ? 'Editar información' : 'Añadir información del artículo'}
+                      </button>
+                      {product.detailsOpen && (
+                        <label className="product-details-field" htmlFor={`shein-details-${index}`}>
+                          Detalles del artículo (opcional)
+                          <textarea
+                            id={`shein-details-${index}`}
+                            value={product.details}
+                            maxLength={500}
+                            rows={3}
+                            onChange={(event) => setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, details: event.target.value } : item))}
+                            placeholder="Talla, color, modelo, cantidad u otra indicación"
+                          />
+                        </label>
+                      )}
                     </div>
                   ))}
                 </div>
-                <button className="add-link" type="button" disabled={orderProducts.length >= 8} onClick={() => { setOrderProducts((current) => [...current, { link: '', price: '' }]); setLinkError('') }}><Plus size={16} /> Añadir otro enlace</button>
+                <button className="add-link" type="button" disabled={orderProducts.length >= 8} onClick={() => { setOrderProducts((current) => [...current, { link: '', price: '', details: '', detailsOpen: false }]); setLinkError('') }}><Plus size={16} /> Añadir otro enlace</button>
                 {linkError && <div className="form-error">{linkError}</div>}
                 <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(1); setLinkError('') }}>Volver</button><button className="primary-button" type="submit">Continuar</button></div>
               </form>
