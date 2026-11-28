@@ -3,6 +3,7 @@ create table if not exists public.customer_orders (
   user_id uuid not null references auth.users (id) on delete cascade,
   tracking text not null unique,
   links text[] not null check (cardinality(links) between 1 and 8),
+  prices numeric[],
   locality text not null check (locality in ('Chaparra', 'Puerto Padre')),
   pickup_point text not null,
   status text not null default 'Pendiente de compra'
@@ -20,6 +21,44 @@ create table if not exists public.customer_orders (
   delivery_date timestamptz
 );
 
+alter table public.customer_orders
+  add column if not exists prices numeric[];
+
+alter table public.customer_orders
+  drop constraint if exists customer_orders_price_details_match_links;
+alter table public.customer_orders
+  add constraint customer_orders_price_details_match_links
+  check (
+    prices is null
+    or (
+      prices is not null
+      and cardinality(prices) = cardinality(links)
+      and array_position(prices, null) is null
+      and 0 < all(prices)
+    )
+  );
+
+create or replace function public.require_customer_order_prices()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if new.prices is null then
+    raise exception 'Each product requires a price' using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.require_customer_order_prices() from public, anon, authenticated;
+
+drop trigger if exists customer_orders_require_prices on public.customer_orders;
+create trigger customer_orders_require_prices
+  before insert on public.customer_orders
+  for each row
+  execute function public.require_customer_order_prices();
+
 create index if not exists customer_orders_user_created_at_idx
   on public.customer_orders (user_id, created_at desc);
 
@@ -30,6 +69,7 @@ grant select (
   id,
   tracking,
   links,
+  prices,
   locality,
   pickup_point,
   status,
@@ -40,6 +80,7 @@ grant insert (
   user_id,
   tracking,
   links,
+  prices,
   locality,
   pickup_point
 ) on table public.customer_orders to authenticated;
@@ -93,10 +134,13 @@ $$;
 revoke all on function public.get_customer_pickup_code(uuid) from public, anon, authenticated;
 grant execute on function public.get_customer_pickup_code(uuid) to authenticated;
 
-create or replace function public.get_admin_customer_orders()
+drop function if exists public.get_admin_customer_orders();
+create function public.get_admin_customer_orders()
 returns table (
   id uuid,
   tracking text,
+  links text[],
+  prices numeric[],
   customer_name text,
   customer_phone text,
   pickup_point text,
@@ -123,6 +167,8 @@ begin
   select
     orders.id,
     orders.tracking,
+    orders.links,
+    orders.prices,
     coalesce(users.raw_user_meta_data ->> 'full_name', users.email, 'Cliente'),
     coalesce(users.raw_user_meta_data ->> 'contact_phone', users.phone, ''),
     orders.pickup_point,

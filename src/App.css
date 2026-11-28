@@ -66,6 +66,10 @@ tbody tr:hover { background: #fafcfc; }
 .detail-section { display: flex; flex-direction: column; gap: 6px; padding: 14px 0 0; }
 .detail-label { color: #929daa; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
 .detail-section strong { display: flex; align-items: center; gap: 5px; color: #354456; font-size: 13px; }
+.admin-order-products { display: grid; gap: 7px; }
+.admin-order-product { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.admin-order-product a { color: #477c6c; text-decoration: none; }
+.admin-order-product strong { color: #354456; font-size: 12px; }
 .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; border-bottom: 1px solid var(--line); padding: 14px 0 16px; }
 .detail-grid div { display: flex; flex-direction: column; gap: 6px; }
 .detail-grid strong { color: #526174; font-size: 12px; }
@@ -121,6 +125,13 @@ tbody tr:hover { background: #fafcfc; }
 .order-selection-summary strong { display: block; color: #36594d; font-size: 12px; }
 .order-selection-summary > button { border: 0; background: transparent; color: #477c6c; font-size: 11px; font-weight: 700; }
 .link-instructions { margin: 15px 0 10px; }
+.order-price-summary { display: grid; gap: 8px; margin-top: 15px; padding: 13px; border: 1px solid #e5ece7; border-radius: 8px; background: #fbfcfb; }
+.order-price-summary-heading, .order-price-total { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.order-price-summary-heading strong, .order-price-total strong { color: #36594d; font-size: 12px; }
+.order-price-summary-heading span { color: #758780; font-size: 11px; }
+.order-price-row { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); gap: 6px; color: #758780; font-size: 10px; }
+.order-price-row strong { color: #36594d; text-align: right; }
+.order-price-total { border-top: 1px solid #e5ece7; padding-top: 8px; color: #36594d; font-size: 12px; font-weight: 700; }
 .contact-heading { margin-top: 15px; }
 .contact-heading .verify-copy { margin-bottom: 5px; }
 .contact-heading > span { color: #8a9692; font-size: 10px; }
@@ -130,8 +141,8 @@ tbody tr:hover { background: #fafcfc; }
 .customer-contact-summary strong { color: #365052; font-size: 13px; }
 .customer-contact-summary button { justify-self: start; border: 0; background: transparent; color: #477c6c; padding: 0; font-size: 11px; font-weight: 700; }
 .order-links-list { display: flex; flex-direction: column; gap: 8px; }
-.order-link-row { display: flex; align-items: flex-end; gap: 8px; }
-.order-link-row label { flex: 1; min-width: 0; margin-top: 0; }
+.order-link-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px 36px; align-items: flex-end; gap: 8px; }
+.order-link-row label { min-width: 0; margin-top: 0; }
 .order-link-row input { width: 100%; }
 .remove-link { width: 36px; height: 42px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: #78868f; }
 .remove-link:hover { color: #b8534b; background: #fff8f7; }
@@ -266,6 +277,8 @@ tbody tr:hover { background: #fafcfc; }
 .customer-order-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid #edf1ed; padding-top: 12px; }
 .customer-order-links > span { width: 100%; }
 .customer-order-links a { display: inline-flex; align-items: center; gap: 5px; border-radius: 5px; background: #f1f7f2; padding: 7px 9px; color: #4d8268; font-size: 10px; text-decoration: none; }
+.customer-order-product { display: inline-flex; align-items: center; gap: 6px; }
+.customer-order-product strong { color: #36594d; font-size: 11px; }
 .pickup-code-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 13px; border-radius: 7px; background: #fff7e5; padding: 12px; color: #886b2c; font-size: 11px; }
 .pickup-code-card strong { color: #765816; font-size: 16px; letter-spacing: .14em; }
 .profile-page .site-footer { width: 100%; }
@@ -319,6 +332,10 @@ tbody tr:hover { background: #fafcfc; }
   .account-card-icon { width: 36px; height: 36px; }
   .account-detail { grid-template-columns: 1fr; gap: 4px; }
   .customer-order-card { padding: 15px; }
+  .order-price-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .order-link-row { grid-template-columns: minmax(0, 1fr) 36px; align-items: start; gap: 8px; }
+  .order-link-row label { grid-column: 1; }
+  .order-link-row .remove-link { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   .customer-order-meta { grid-template-columns: 1fr; gap: 11px; }
   .customer-order-top { flex-direction: column; }
   .pickup-code-card { align-items: flex-start; flex-direction: column; }

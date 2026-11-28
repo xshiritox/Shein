@@ -16,7 +16,7 @@ The development command starts both the Vite website and the local API. Customer
 ## Supabase customer accounts
 
 1. In Supabase, enable the Email provider and disable **Confirm email** so registration starts a session immediately. The app does not require the Phone provider or an SMS service.
-2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, administrator allowlist, access policies, and protected customer/admin order functions.
+2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, including Shein product prices, administrator allowlist, access policies, and protected customer/admin order functions.
 3. In **Authentication → Users**, create an administrator user with email `admin@accounts.cupack.invalid` and a strong password. Then run the SQL below, replacing the email only if you chose a different one:
 
    ```sql
@@ -28,7 +28,7 @@ The development command starts both the Vite website and the local API. Customer
 
 The admin login form uses username `Admin` and the password for that Supabase user. The Supabase URL and publishable key are configured directly in `src/supabase.ts`, so customer and administrator sign-in do not depend on `.env.local` or Netlify environment variables. Only use a publishable/anon key there; never put a `service_role` or secret key in frontend code.
 
-Customer registration collects full name, phone number, and a password of at least eight characters. Customers sign in with their phone and password; phone confirmation and SMS are not used. Eight-digit Cuban numbers are automatically prefixed with `+53`; other numbers should include their country code. Orders are associated with the Supabase user ID and appear in that customer's profile.
+Customer registration collects full name, phone number, and a password of at least eight characters. Customers sign in with their phone and password; phone confirmation and SMS are not used. Eight-digit Cuban numbers are automatically prefixed with `+53`; other numbers should include their country code. For each Shein product, customers enter its link and displayed price. Before submitting, they see each price with a 30% increase and the total, rounded to two decimal places. Orders are associated with the Supabase user ID and appear in that customer's profile.
 
 Supabase Auth has no password login by phone without an SMS provider, so the app maps each phone number to an internal, non-deliverable email address. Customers do not need an email address. Existing local accounts must register again in Supabase using the same phone number; their previous orders are reassociated with the new Supabase account when they first sign in.
 

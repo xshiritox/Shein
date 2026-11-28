@@ -38,10 +38,27 @@ type PackageItem = {
   pickupCode: string
   customer: string
   customerPhone: string
+  products: CustomerOrderProduct[]
   point: string
   received: string
   status: PackageStatus
   deliveryDate: string
+}
+
+type CustomerOrderProduct = {
+  link: string
+  price: number | null
+}
+
+type OrderProductInput = {
+  link: string
+  price: string
+}
+
+type PriceBreakdown = {
+  baseCents: number
+  markupCents: number
+  finalCents: number
 }
 
 type Locality = 'Chaparra' | 'Puerto Padre'
@@ -66,7 +83,7 @@ type Customer = {
 type CustomerOrder = {
   id: string
   tracking: string
-  links: string[]
+  products: CustomerOrderProduct[]
   locality: Locality
   pickupPoint: string
   status: PackageStatus
@@ -98,7 +115,7 @@ function getCustomerOrderError(error: unknown) {
   const code = typeof error === 'object' && error !== null && 'code' in error
     ? error.code
     : null
-  if (code === 'PGRST202' || code === 'PGRST205' || code === '42P01') {
+  if (code === 'PGRST202' || code === 'PGRST204' || code === 'PGRST205' || code === '42P01') {
     return 'Falta configurar la base de datos de pedidos. Ejecuta supabase/schema.sql en el SQL Editor de Supabase.'
   }
   if (code === '42501') {
@@ -154,11 +171,38 @@ const statusOptions: PackageStatus[] = [
   'En traslado', 'Disponible para recoger', 'Entregado',
 ]
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isValidPriceArray(value: unknown): value is number[] {
+  return Array.isArray(value)
+    && value.every((item) => typeof item === 'number' && Number.isFinite(item) && item > 0)
+}
+
+function mapOrderProducts(links: unknown, prices: unknown): CustomerOrderProduct[] {
+  if (!isStringArray(links)) throw new Error('Los enlaces del pedido no tienen un formato válido.')
+  if (prices === null) {
+    return links.map((link) => ({ link, price: null }))
+  }
+  if (
+    !isValidPriceArray(prices)
+    || prices.length !== links.length
+  ) {
+    throw new Error('Los precios del pedido no tienen un formato válido.')
+  }
+  return links.map((link, index) => ({
+    link,
+    price: prices[index],
+  }))
+}
+
 function mapAdminOrder(value: unknown): PackageItem {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Supabase devolvió un pedido con formato no válido.')
   }
   const row = value as Record<string, unknown>
+  const products = mapOrderProducts(row.links, row.prices)
   const status = typeof row.status === 'string'
     ? statusOptions.find((option) => option === row.status)
     : undefined
@@ -188,6 +232,7 @@ function mapAdminOrder(value: unknown): PackageItem {
     pickupCode: row.pickup_code,
     customer: row.customer_name,
     customerPhone: row.customer_phone,
+    products,
     point: row.pickup_point,
     received: createdAt.toLocaleDateString('es-CU', { dateStyle: 'medium' }),
     status,
@@ -195,6 +240,19 @@ function mapAdminOrder(value: unknown): PackageItem {
       ? deliveredAt.toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' })
       : '—',
   }
+}
+
+function calculatePriceBreakdown(price: number): PriceBreakdown {
+  const baseCents = Math.round(price * 100)
+  const finalCents = Math.round((baseCents * 13) / 10)
+  return { baseCents, markupCents: finalCents - baseCents, finalCents }
+}
+
+function formatPrice(cents: number) {
+  return (cents / 100).toLocaleString('es-CU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
 }
 
 function App() {
@@ -589,6 +647,21 @@ function App() {
                       <span className="detail-label">Punto de recogida</span>
                       <strong><MapPin size={15} /> {selectedPackage.point}</strong>
                     </div>
+                    <div className="detail-section admin-order-products">
+                      <span className="detail-label">Productos y precios</span>
+                      {selectedPackage.products.map((product, index) => (
+                        <div className="admin-order-product" key={`${selectedPackage.id}-${index}`}>
+                          <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1}</a>
+                          {product.price !== null && (
+                            <strong>
+                              Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
+                              {' · Final '}
+                              {formatPrice(calculatePriceBreakdown(product.price).finalCents)}
+                            </strong>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                     <div className="detail-grid">
                       <div><span className="detail-label">Recepción</span><strong>{selectedPackage.received}</strong></div>
                       <div><span className="detail-label">Entrega</span><strong>{selectedPackage.deliveryDate}</strong></div>
@@ -823,7 +896,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
         try {
           const { data, error: queryError } = await supabase
             .from('customer_orders')
-            .select('id, tracking, links, locality, pickup_point, status, created_at, delivery_date')
+            .select('id, tracking, links, prices, locality, pickup_point, status, created_at, delivery_date')
             .order('created_at', { ascending: false })
           if (queryError) throw queryError
 
@@ -837,7 +910,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
             return {
               id: row.id,
               tracking: row.tracking,
-              links: row.links,
+              products: mapOrderProducts(row.links, row.prices),
               locality: row.locality,
               pickupPoint: row.pickup_point,
               status: row.status,
@@ -895,7 +968,21 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                 <div><span>Punto de recogida</span><strong>{order.pickupPoint}</strong></div>
                 <div><span>Fecha del pedido</span><strong>{new Date(order.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</strong></div>
               </div>
-              <div className="customer-order-links"><span>Productos de Shein</span>{order.links.map((link, index) => <a key={`${order.id}-${index}`} href={link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>)}</div>
+              <div className="customer-order-links">
+                <span>Productos de Shein</span>
+                {order.products.map((product, index) => (
+                  <div className="customer-order-product" key={`${order.id}-${index}`}>
+                    <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>
+                    {product.price !== null && (
+                      <strong>
+                        Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
+                        {' · Final '}
+                        {formatPrice(calculatePriceBreakdown(product.price).finalCents)}
+                      </strong>
+                    )}
+                  </div>
+                ))}
+              </div>
               {order.status === 'Disponible para recoger' && order.pickupCode && <div className="pickup-code-card"><span>Tu código privado de recogida</span><strong>{order.pickupCode}</strong></div>}
             </article>
           ))}
@@ -959,7 +1046,7 @@ function HomePage({
   const [orderStep, setOrderStep] = useState<1 | 2 | 3>(1)
   const [locality, setLocality] = useState<Locality | ''>('')
   const [pointId, setPointId] = useState('')
-  const [orderLinks, setOrderLinks] = useState([''])
+  const [orderProducts, setOrderProducts] = useState<OrderProductInput[]>([{ link: '', price: '' }])
   const [savingOrder, setSavingOrder] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [linkError, setLinkError] = useState('')
@@ -970,7 +1057,7 @@ function HomePage({
     setOrderStep(1)
     setLocality('')
     setPointId('')
-    setOrderLinks([''])
+    setOrderProducts([{ link: '', price: '' }])
     setLinkError('')
     setOrderOpen(true)
   }
@@ -1005,12 +1092,19 @@ function HomePage({
     event.preventDefault()
     setLinkError('')
 
-    if (orderLinks.some((link) => !link.trim())) {
+    if (orderProducts.some((product) => !product.link.trim())) {
       setLinkError('Completa cada enlace o elimina los campos vacíos.')
       return
     }
 
-    const invalidLink = orderLinks.find((link) => {
+    if (orderProducts.some((product) => !product.price.trim()
+      || !Number.isFinite(Number(product.price))
+      || Number(product.price) <= 0)) {
+      setLinkError('Indica el precio mostrado en Shein para cada producto.')
+      return
+    }
+
+    const invalidLink = orderProducts.find(({ link }) => {
       try {
         const url = new URL(link.trim())
         const host = url.hostname.toLowerCase()
@@ -1047,7 +1141,8 @@ function HomePage({
       const { error } = await supabase.from('customer_orders').insert({
         user_id: customer.id,
         tracking: `CU-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`,
-        links: orderLinks.map((link) => link.trim()),
+        links: orderProducts.map((product) => product.link.trim()),
+        prices: orderProducts.map((product) => Number(product.price)),
         locality,
         pickup_point: selectedPoint.address,
       })
@@ -1184,16 +1279,17 @@ function HomePage({
                   <span><strong>{locality} · {activePoints.find((point) => String(point.id) === pointId)?.name}</strong>{activePoints.find((point) => String(point.id) === pointId)?.address}</span>
                   <button type="button" onClick={() => setOrderStep(1)}>Editar</button>
                 </div>
-                <p className="verify-copy link-instructions">Pega los enlaces de los productos que quieres comprar. Puedes añadir varios, uno por campo.</p>
+                <p className="verify-copy link-instructions">Pega el enlace de cada producto e indica el precio que aparece en Shein.</p>
                 <div className="order-links-list">
-                  {orderLinks.map((link, index) => (
+                  {orderProducts.map((product, index) => (
                     <div className="order-link-row" key={index}>
-                      <label htmlFor={`shein-link-${index}`}>Enlace {index + 1}<input id={`shein-link-${index}`} type="url" inputMode="url" value={link} onChange={(event) => { setOrderLinks((current) => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item)); setLinkError('') }} placeholder="https://...shein.com/..." required /></label>
-                      {orderLinks.length > 1 && <button className="remove-link" type="button" aria-label={`Eliminar enlace ${index + 1}`} onClick={() => { setOrderLinks((current) => current.filter((_, itemIndex) => itemIndex !== index)); setLinkError('') }}><X size={16} /></button>}
+                      <label htmlFor={`shein-link-${index}`}>Enlace {index + 1}<input id={`shein-link-${index}`} type="url" inputMode="url" value={product.link} onChange={(event) => { setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, link: event.target.value } : item)); setLinkError('') }} placeholder="https://...shein.com/..." required /></label>
+                      <label htmlFor={`shein-price-${index}`}>Precio<input id={`shein-price-${index}`} type="number" inputMode="decimal" min="0.01" step="0.01" value={product.price} onChange={(event) => { setOrderProducts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item)); setLinkError('') }} placeholder="0.00" required /></label>
+                      {orderProducts.length > 1 && <button className="remove-link" type="button" aria-label={`Eliminar producto ${index + 1}`} onClick={() => { setOrderProducts((current) => current.filter((_, itemIndex) => itemIndex !== index)); setLinkError('') }}><X size={16} /></button>}
                     </div>
                   ))}
                 </div>
-                <button className="add-link" type="button" disabled={orderLinks.length >= 8} onClick={() => { setOrderLinks((current) => [...current, '']); setLinkError('') }}><Plus size={16} /> Añadir otro enlace</button>
+                <button className="add-link" type="button" disabled={orderProducts.length >= 8} onClick={() => { setOrderProducts((current) => [...current, { link: '', price: '' }]); setLinkError('') }}><Plus size={16} /> Añadir otro enlace</button>
                 {linkError && <div className="form-error">{linkError}</div>}
                 <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(1); setLinkError('') }}>Volver</button><button className="primary-button" type="submit">Continuar</button></div>
               </form>
@@ -1205,9 +1301,33 @@ function HomePage({
                   <span><strong>{locality} · {activePoints.find((point) => String(point.id) === pointId)?.name}</strong>{activePoints.find((point) => String(point.id) === pointId)?.address}</span>
                   <button type="button" onClick={() => { setOrderStep(1); setLinkError('') }}>Editar</button>
                 </div>
+                <section className="order-price-summary" aria-label="Resumen de precios">
+                  <div className="order-price-summary-heading">
+                    <strong>Precio final para el cliente</strong>
+                    <span>Precio Shein + 30%</span>
+                  </div>
+                  {orderProducts.map((product, index) => {
+                    const breakdown = calculatePriceBreakdown(Number(product.price))
+                    return (
+                      <div className="order-price-row" key={`price-${index}`}>
+                        <span>Producto {index + 1}</span>
+                        <span>Shein {formatPrice(breakdown.baseCents)}</span>
+                        <span>+30% {formatPrice(breakdown.markupCents)}</span>
+                        <strong>{formatPrice(breakdown.finalCents)}</strong>
+                      </div>
+                    )
+                  })}
+                  <div className="order-price-total">
+                    <span>Total final</span>
+                    <strong>{formatPrice(orderProducts.reduce(
+                      (total, product) => total + calculatePriceBreakdown(Number(product.price)).finalCents,
+                      0,
+                    ))}</strong>
+                  </div>
+                </section>
                 <div className="contact-heading">
                   <p className="verify-copy">Déjanos estos datos para poder localizarte y comunicarnos contigo sobre tu pedido.</p>
-                  <span>{orderLinks.length} {orderLinks.length === 1 ? 'enlace de Shein añadido' : 'enlaces de Shein añadidos'}</span>
+                  <span>{orderProducts.length} {orderProducts.length === 1 ? 'producto de Shein añadido' : 'productos de Shein añadidos'}</span>
                 </div>
                 <div className="customer-contact-summary">
                   <div><span>Nombre completo</span><strong>{customer?.fullName}</strong></div>
