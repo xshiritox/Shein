@@ -275,8 +275,11 @@ function App() {
   const [pointFilter, setPointFilter] = useState<string | null>(null)
   const [showPointModal, setShowPointModal] = useState(false)
   const [showVerifyModal, setShowVerifyModal] = useState(false)
+  const [showDeleteOrderModal, setShowDeleteOrderModal] = useState(false)
   const [verifyCode, setVerifyCode] = useState('')
   const [verifyError, setVerifyError] = useState('')
+  const [deleteOrderBusy, setDeleteOrderBusy] = useState(false)
+  const [deleteOrderError, setDeleteOrderError] = useState('')
   const [toast, setToast] = useState('')
 
   useEffect(() => {
@@ -486,6 +489,28 @@ function App() {
       setVerifyError(getAdminAuthError(cause) || 'No se pudo actualizar el pedido.')
     } finally {
       setStatusSaving(false)
+    }
+  }
+
+  const deleteSelectedOrder = async () => {
+    if (!selectedPackage) return
+    setDeleteOrderBusy(true)
+    setDeleteOrderError('')
+    try {
+      const { error } = await supabase.rpc('admin_delete_customer_order', {
+        order_id: selectedPackage.id,
+      })
+      if (error) throw error
+
+      const remainingPackages = packages.filter((item) => item.id !== selectedPackage.id)
+      setPackages(remainingPackages)
+      setSelectedPackage(remainingPackages[0] || null)
+      setShowDeleteOrderModal(false)
+      notify('Pedido eliminado.')
+    } catch (cause: unknown) {
+      setDeleteOrderError(getAdminAuthError(cause) || 'No se pudo eliminar el pedido.')
+    } finally {
+      setDeleteOrderBusy(false)
     }
   }
 
@@ -710,6 +735,16 @@ function App() {
                     ) : (
                       <div className="delivered-note"><ClipboardCheck size={17} /> Entrega registrada</div>
                     )}
+                    <button
+                      className="delete-order-button"
+                      onClick={() => {
+                        setDeleteOrderError('')
+                        setShowDeleteOrderModal(true)
+                      }}
+                      disabled={deleteOrderBusy}
+                    >
+                      Eliminar pedido
+                    </button>
                   </>
                 ) : (
                   <div className="empty-state">
@@ -782,6 +817,29 @@ function App() {
             <label>Código de recogida<input className="code-input" value={verifyCode} onChange={(event) => { setVerifyCode(event.target.value); setVerifyError('') }} placeholder="••••••" autoComplete="off" /></label>
             {verifyError && <div className="form-error">{verifyError}</div>}
             <div className="modal-actions"><button className="secondary-button" onClick={() => setShowVerifyModal(false)}>Cancelar</button><button className="verify-button" onClick={verifyDelivery} disabled={statusSaving}><ClipboardCheck size={18} /> {statusSaving ? 'Guardando…' : 'Confirmar entrega'}</button></div>
+          </div>
+        </div>
+      )}
+
+      {showDeleteOrderModal && selectedPackage && (
+        <div className="modal-backdrop" onMouseDown={() => {
+          if (!deleteOrderBusy) setShowDeleteOrderModal(false)
+        }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-order-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div><span className="eyebrow">ELIMINAR PEDIDO</span><h2 id="delete-order-title">¿Eliminar este pedido?</h2></div>
+              <button type="button" className="icon-button" aria-label="Cerrar" disabled={deleteOrderBusy} onClick={() => setShowDeleteOrderModal(false)}><X size={19} /></button>
+            </div>
+            <p className="verify-copy">
+              Se eliminará el pedido <strong>{selectedPackage.tracking}</strong> de {selectedPackage.customer}. Esta acción no se puede deshacer.
+            </p>
+            {deleteOrderError && <div className="form-error" role="alert">{deleteOrderError}</div>}
+            <div className="modal-actions">
+              <button type="button" className="secondary-button" disabled={deleteOrderBusy} onClick={() => setShowDeleteOrderModal(false)}>Cancelar</button>
+              <button type="button" className="delete-order-button" disabled={deleteOrderBusy} onClick={deleteSelectedOrder}>
+                {deleteOrderBusy ? 'Eliminando…' : 'Sí, eliminar pedido'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1234,14 +1292,41 @@ function HomePage({
 
         <section className="how-section" id="como-funciona">
           <div className="section-heading">
-            <span className="section-kicker">SENCILLO Y CERCA</span>
-            <h2>Así llega a tus manos</h2>
-            <p>Un proceso claro, desde tu pedido hasta el momento de recogerlo.</p>
+            <span className="section-kicker">CÓMO FUNCIONA</span>
+            <h2>Comprar en SHEIN nunca fue tan fácil</h2>
+            <p>Sigue estos 5 pasos y nosotros nos encargamos del resto.</p>
           </div>
           <div className="steps-grid">
-            <article className="step-card"><span className="step-number">01</span><span className="step-icon"><MapPin size={21} /></span><h3>Elige dónde recoger</h3><p>Durante el pedido, selecciona Chaparra o Puerto Padre y un punto habilitado.</p></article>
-            <article className="step-card"><span className="step-number">02</span><span className="step-icon"><Truck size={21} /></span><h3>Sigue tu paquete</h3><p>Consulta el avance con tu código de seguimiento mientras llega a Cuba y al punto.</p></article>
-            <article className="step-card"><span className="step-number">03</span><span className="step-icon"><ClipboardCheck size={21} /></span><h3>Recoge con tu código</h3><p>Cuando esté listo, presenta tu código privado en el punto y confirma la recogida.</p></article>
+            <article className="step-card">
+              <span className="step-number">01</span>
+              <span className="step-illustration" aria-hidden="true"><Users size={48} strokeWidth={1.6} /></span>
+              <h3>Crea tu cuenta e inicia sesión</h3>
+              <p>Regístrate con tu número de teléfono y una contraseña. Después, inicia sesión para acceder a tu cuenta.</p>
+            </article>
+            <article className="step-card">
+              <span className="step-number">02</span>
+              <span className="step-illustration" aria-hidden="true"><Search size={48} strokeWidth={1.6} /></span>
+              <h3>Elige lo que quieres comprar</h3>
+              <p>Entra en SHEIN, busca los productos que te interesan y copia el enlace de cada artículo.</p>
+            </article>
+            <article className="step-card">
+              <span className="step-number">03</span>
+              <span className="step-illustration" aria-hidden="true"><ClipboardCheck size={48} strokeWidth={1.6} /></span>
+              <h3>Realiza tu pedido</h3>
+              <p>En nuestra página, pega el enlace del producto, introduce su precio en dólares y completa los datos solicitados. Repite el proceso con cada artículo que quieras pedir.</p>
+            </article>
+            <article className="step-card">
+              <span className="step-number">04</span>
+              <span className="step-illustration" aria-hidden="true"><Truck size={48} strokeWidth={1.6} /></span>
+              <h3>Espera la llegada de tu pedido</h3>
+              <p>Nosotros nos encargamos de gestionar tu compra. Podrás consultar el estado de tu pedido desde tu cuenta y esperar a que llegue.</p>
+            </article>
+            <article className="step-card">
+              <span className="step-number">05</span>
+              <span className="step-illustration" aria-hidden="true"><MapPin size={48} strokeWidth={1.6} /></span>
+              <h3>Recoge tu pedido</h3>
+              <p>Cuando esté disponible, consulta el estado y tu código privado en tu cuenta. Luego, acude al punto de recogida que seleccionaste en Chaparra.</p>
+            </article>
           </div>
         </section>
 

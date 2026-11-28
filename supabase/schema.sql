@@ -229,3 +229,30 @@ $$;
 
 revoke all on function public.admin_update_customer_order_status(uuid, text) from public, anon, authenticated;
 grant execute on function public.admin_update_customer_order_status(uuid, text) to authenticated;
+
+create or replace function public.admin_delete_customer_order(order_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  delete from public.customer_orders as orders
+  where orders.id = order_id;
+
+  if not found then
+    raise exception 'Order not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+revoke all on function public.admin_delete_customer_order(uuid) from public, anon, authenticated;
+grant execute on function public.admin_delete_customer_order(uuid) to authenticated;

@@ -16,7 +16,7 @@ The development command starts both the Vite website and the local API. Customer
 ## Supabase customer accounts
 
 1. In Supabase, enable the Email provider and disable **Confirm email** so registration starts a session immediately. The app does not require the Phone provider or an SMS service.
-2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, including Shein product prices, administrator allowlist, access policies, and protected customer/admin order functions.
+2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, including Shein product prices, administrator allowlist, access policies, and protected customer/admin order functions. The admin panel can update or permanently delete a customer order from its details.
 3. In **Authentication → Users**, create an administrator user with email `admin@accounts.cupack.invalid` and a strong password. Then run the SQL below, replacing the email only if you chose a different one:
 
    ```sql
