@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import type { User } from '@supabase/supabase-js'
-import { customerRequest, phoneToAuthEmail, supabase } from './supabase'
+import { phoneToAuthEmail, supabase } from './supabase'
 import './App.css'
 
 type PackageStatus =
@@ -74,6 +74,8 @@ type CustomerOrder = {
   pickupCode?: string
 }
 
+const adminAuthEmail = 'admin@accounts.cupack.invalid'
+
 function toE164Phone(value: string) {
   const trimmed = value.trim()
   const digits = trimmed.replace(/\D/g, '')
@@ -89,6 +91,42 @@ function getErrorMessage(error: unknown) {
     return error.message
   }
   return null
+}
+
+function getCustomerOrderError(error: unknown) {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? error.code
+    : null
+  if (code === 'PGRST202' || code === 'PGRST205' || code === '42P01') {
+    return 'Falta configurar la base de datos de pedidos. Ejecuta supabase/schema.sql en el SQL Editor de Supabase.'
+  }
+  if (code === '42501') {
+    return 'Supabase denegó el acceso a los pedidos. Vuelve a ejecutar supabase/schema.sql para configurar los permisos.'
+  }
+  return getErrorMessage(error)
+}
+
+function getAdminAuthError(error: unknown) {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? error.code
+    : null
+  if (code === 'PGRST205' || code === '42P01') {
+    return 'Falta configurar los permisos de administrador. Ejecuta el SQL actualizado en Supabase.'
+  }
+  if (code === '42501') {
+    return 'Supabase denegó el acceso de administrador. Revisa las políticas ejecutando el SQL actualizado.'
+  }
+  return getErrorMessage(error)
+}
+
+async function hasAdminAccess(userId: string) {
+  const { data, error } = await supabase
+    .from('admin_users')
+    .select('user_id')
+    .eq('user_id', userId)
+    .maybeSingle()
+  if (error) throw error
+  return data !== null
 }
 
 function customerFromAuthUser(user: User): Customer | null {
@@ -147,7 +185,9 @@ function App() {
     const subscription = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return
       const nextCustomer = session ? customerFromAuthUser(session.user) : null
-      if (session && !nextCustomer) console.error('La sesión de Supabase no contiene el perfil del cliente.')
+      if (session && !nextCustomer && session.user.email !== adminAuthEmail) {
+        console.error('La sesión de Supabase no contiene el perfil del cliente.')
+      }
       setCustomer(nextCustomer)
     })
     return () => {
@@ -170,24 +210,33 @@ function App() {
   useEffect(() => {
     if (window.location.pathname !== '/admin') return
     let active = true
-    fetch('/api/auth/session', { credentials: 'same-origin' })
-      .then((response) => {
+    async function restoreAdminSession() {
+      try {
+        const { data, error } = await supabase.auth.getSession()
+        if (error) throw error
         if (!active) return
-        if (response.ok) {
-          setShowAdmin(true)
-          window.history.replaceState({}, '', '/admin')
-        } else if (response.status === 401) {
+        if (!data.session) {
           setLoginError('')
           setShowLogin(true)
-        } else {
-          throw new Error('No se pudo verificar la sesión.')
+          return
         }
-      })
-      .catch(() => {
+
+        if (await hasAdminAccess(data.session.user.id)) {
+          if (!active) return
+          setShowAdmin(true)
+          window.history.replaceState({}, '', '/admin')
+        } else if (active) {
+          setLoginError('Esta cuenta no está autorizada como administradora.')
+          setShowLogin(true)
+        }
+      } catch (cause: unknown) {
         if (!active) return
-        setLoginError('No se pudo conectar con el servicio de autenticación. Comprueba que la aplicación esté iniciada.')
+        setLoginError(getAdminAuthError(cause) || 'No se pudo verificar la sesión con Supabase.')
         setShowLogin(true)
-      })
+      }
+    }
+
+    void restoreAdminSession()
     return () => { active = false }
   }, [])
 
@@ -195,22 +244,43 @@ function App() {
     setLoginBusy(true)
     setLoginError('')
     try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
-      })
-      const result = await response.json() as { error?: string }
-      if (!response.ok) {
-        setLoginError(result.error || 'No se pudo iniciar sesión.')
+      if (username.trim().toLowerCase() !== 'admin') {
+        setLoginError('Usuario o contraseña incorrectos.')
         return
       }
+
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: adminAuthEmail,
+        password,
+      })
+      if (error) {
+        if (error.message.toLowerCase().includes('invalid login credentials')) {
+          setLoginError('Usuario o contraseña incorrectos.')
+          return
+        }
+        throw error
+      }
+
+      let authorized: boolean
+      try {
+        authorized = await hasAdminAccess(data.user.id)
+      } catch (cause: unknown) {
+        const { error: signOutError } = await supabase.auth.signOut()
+        if (signOutError) throw signOutError
+        throw cause
+      }
+      if (!authorized) {
+        const { error: signOutError } = await supabase.auth.signOut()
+        if (signOutError) throw signOutError
+        setLoginError('La cuenta existe, pero no está autorizada como administradora.')
+        return
+      }
+
       setShowLogin(false)
       setShowAdmin(true)
       window.history.replaceState({}, '', '/admin')
-    } catch {
-      setLoginError('No se pudo conectar con el servicio de autenticación.')
+    } catch (cause: unknown) {
+      setLoginError(getAdminAuthError(cause) || 'No se pudo conectar con Supabase.')
     } finally {
       setLoginBusy(false)
     }
@@ -218,8 +288,8 @@ function App() {
 
   const logoutAdmin = async () => {
     try {
-      const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
-      if (!response.ok) throw new Error('No se pudo cerrar la sesión.')
+      const { error } = await supabase.auth.signOut()
+      if (error) throw error
       setShowAdmin(false)
       window.history.replaceState({}, '', '/')
     } catch {
@@ -621,20 +691,44 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
 
   useEffect(() => {
     let active = true
-    customerRequest('/api/customer/me')
-      .then(async (response) => {
-        const result = await response.json() as { customer?: Customer; orders?: CustomerOrder[]; error?: string }
-        if (!response.ok || !result.customer || !result.orders) {
-          throw new Error(result.error || 'No se pudo cargar el perfil.')
+    async function loadProfile() {
+        try {
+          const { data, error: queryError } = await supabase
+            .from('customer_orders')
+            .select('id, tracking, links, locality, pickup_point, status, created_at, delivery_date')
+            .order('created_at', { ascending: false })
+          if (queryError) throw queryError
+
+          const orders = await Promise.all((data || []).map(async (row) => {
+            let pickupCode: string | undefined
+            if (row.status === 'Disponible para recoger') {
+              const result = await supabase.rpc('get_customer_pickup_code', { order_id: row.id })
+              if (result.error) throw result.error
+              if (typeof result.data === 'string') pickupCode = result.data
+            }
+            return {
+              id: row.id,
+              tracking: row.tracking,
+              links: row.links,
+              locality: row.locality,
+              pickupPoint: row.pickup_point,
+              status: row.status,
+              createdAt: row.created_at,
+              deliveryDate: row.delivery_date,
+              ...(pickupCode ? { pickupCode } : {}),
+            }
+          }))
+          if (active) setProfile({ customer, orders })
+        } catch (cause: unknown) {
+          if (active) setError(getCustomerOrderError(cause) || 'No se pudo cargar el perfil.')
+        } finally {
+          if (active) setLoading(false)
         }
-        if (active) setProfile({ customer: result.customer, orders: result.orders })
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'No se pudo cargar el perfil.')
-      })
-      .finally(() => { if (active) setLoading(false) })
+    }
+
+    void loadProfile()
     return () => { active = false }
-  }, [])
+  }, [customer])
 
   const profileCustomer = profile?.customer ?? customer
 
@@ -816,20 +910,24 @@ function HomePage({
     setLinkError('')
     setSavingOrder(true)
     try {
-      const response = await customerRequest('/api/customer/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ locality, pickupPointId: Number(pointId), links: orderLinks }),
-      })
-      const result = await response.json() as { order?: CustomerOrder; error?: string }
-      if (!response.ok || !result.order) {
-        setLinkError(result.error || 'No se pudo guardar el pedido.')
+      const selectedPoint = activePoints.find((point) => String(point.id) === pointId)
+      if (!selectedPoint || !selectedPoint.localities.includes(locality)) {
+        setLinkError('Selecciona un punto de recogida habilitado para esta localidad.')
         return
       }
+
+      const { error } = await supabase.from('customer_orders').insert({
+        user_id: customer.id,
+        tracking: `CU-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`,
+        links: orderLinks.map((link) => link.trim()),
+        locality,
+        pickup_point: selectedPoint.address,
+      })
+      if (error) throw error
       setOrderOpen(false)
       onOrderCreated()
-    } catch {
-      setLinkError('No se pudo conectar con el sistema de pedidos. Inténtalo de nuevo.')
+    } catch (cause: unknown) {
+      setLinkError(getCustomerOrderError(cause) || 'No se pudo guardar el pedido en Supabase.')
     } finally {
       setSavingOrder(false)
     }
