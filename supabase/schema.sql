@@ -92,3 +92,94 @@ $$;
 
 revoke all on function public.get_customer_pickup_code(uuid) from public, anon, authenticated;
 grant execute on function public.get_customer_pickup_code(uuid) to authenticated;
+
+create or replace function public.get_admin_customer_orders()
+returns table (
+  id uuid,
+  tracking text,
+  customer_name text,
+  customer_phone text,
+  pickup_point text,
+  status text,
+  pickup_code text,
+  created_at timestamptz,
+  delivery_date timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  return query
+  select
+    orders.id,
+    orders.tracking,
+    coalesce(users.raw_user_meta_data ->> 'full_name', users.email, 'Cliente'),
+    coalesce(users.raw_user_meta_data ->> 'contact_phone', users.phone, ''),
+    orders.pickup_point,
+    orders.status,
+    orders.pickup_code,
+    orders.created_at,
+    orders.delivery_date
+  from public.customer_orders as orders
+  join auth.users as users on users.id = orders.user_id
+  order by orders.created_at desc;
+end;
+$$;
+
+revoke all on function public.get_admin_customer_orders() from public, anon, authenticated;
+grant execute on function public.get_admin_customer_orders() to authenticated;
+
+create or replace function public.admin_update_customer_order_status(
+  order_id uuid,
+  new_status text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  if new_status is null or new_status not in (
+    'Pendiente de compra',
+    'Comprado',
+    'En tránsito',
+    'Recibido en Cuba',
+    'En traslado',
+    'Disponible para recoger',
+    'Entregado'
+  ) then
+    raise exception 'Invalid order status' using errcode = '22023';
+  end if;
+
+  update public.customer_orders as orders
+  set
+    status = new_status,
+    delivery_date = case when new_status = 'Entregado' then now() else null end
+  where orders.id = order_id;
+
+  if not found then
+    raise exception 'Order not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+revoke all on function public.admin_update_customer_order_status(uuid, text) from public, anon, authenticated;
+grant execute on function public.admin_update_customer_order_status(uuid, text) to authenticated;

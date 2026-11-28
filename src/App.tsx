@@ -33,10 +33,11 @@ type PackageStatus =
   | 'Entregado'
 
 type PackageItem = {
-  id: number
+  id: string
   tracking: string
   pickupCode: string
   customer: string
+  customerPhone: string
   point: string
   received: string
   status: PackageStatus
@@ -110,7 +111,7 @@ function getAdminAuthError(error: unknown) {
   const code = typeof error === 'object' && error !== null && 'code' in error
     ? error.code
     : null
-  if (code === 'PGRST205' || code === '42P01') {
+  if (code === 'PGRST202' || code === 'PGRST205' || code === '42P01') {
     return 'Falta configurar los permisos de administrador. Ejecuta el SQL actualizado en Supabase.'
   }
   if (code === '42501') {
@@ -136,14 +137,6 @@ function customerFromAuthUser(user: User): Customer | null {
   return { id: user.id, fullName, phone, createdAt: user.created_at }
 }
 
-const initialPackages: PackageItem[] = [
-  { id: 1, tracking: 'CU-4829-7156', pickupCode: '7K2M9P', customer: 'Ana Rodríguez', point: 'Sin asignar', received: '26 nov 2026', status: 'Disponible para recoger', deliveryDate: '—' },
-  { id: 2, tracking: 'CU-7310-2844', pickupCode: 'D4LX82', customer: 'Carlos Pérez', point: 'Sin asignar', received: '25 nov 2026', status: 'En traslado', deliveryDate: '—' },
-  { id: 3, tracking: 'CU-1905-6382', pickupCode: '8QP5WN', customer: 'María Fernández', point: 'Sin asignar', received: '24 nov 2026', status: 'Entregado', deliveryDate: '24 nov 2026, 14:32' },
-  { id: 4, tracking: 'CU-8642-5091', pickupCode: 'H3J7RC', customer: 'Luis Gómez', point: 'Sin asignar', received: '23 nov 2026', status: 'Recibido en Cuba', deliveryDate: '—' },
-  { id: 5, tracking: 'CU-3257-9418', pickupCode: 'T9N4VB', customer: 'Elena Martín', point: 'Sin asignar', received: '—', status: 'Comprado', deliveryDate: '—' },
-]
-
 const initialPoints: PickupPoint[] = [
   {
     id: 1,
@@ -161,6 +154,49 @@ const statusOptions: PackageStatus[] = [
   'En traslado', 'Disponible para recoger', 'Entregado',
 ]
 
+function mapAdminOrder(value: unknown): PackageItem {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Supabase devolvió un pedido con formato no válido.')
+  }
+  const row = value as Record<string, unknown>
+  const status = typeof row.status === 'string'
+    ? statusOptions.find((option) => option === row.status)
+    : undefined
+  if (
+    typeof row.id !== 'string'
+    || typeof row.tracking !== 'string'
+    || typeof row.pickup_code !== 'string'
+    || typeof row.customer_name !== 'string'
+    || typeof row.customer_phone !== 'string'
+    || typeof row.pickup_point !== 'string'
+    || typeof row.created_at !== 'string'
+    || (row.delivery_date !== null && typeof row.delivery_date !== 'string')
+    || !status
+  ) {
+    throw new Error('Supabase devolvió un pedido con datos no válidos.')
+  }
+
+  const createdAt = new Date(row.created_at)
+  const deliveredAt = row.delivery_date ? new Date(row.delivery_date) : null
+  if (Number.isNaN(createdAt.getTime()) || (deliveredAt && Number.isNaN(deliveredAt.getTime()))) {
+    throw new Error('Supabase devolvió una fecha de pedido no válida.')
+  }
+
+  return {
+    id: row.id,
+    tracking: row.tracking,
+    pickupCode: row.pickup_code,
+    customer: row.customer_name,
+    customerPhone: row.customer_phone,
+    point: row.pickup_point,
+    received: createdAt.toLocaleDateString('es-CU', { dateStyle: 'medium' }),
+    status,
+    deliveryDate: deliveredAt
+      ? deliveredAt.toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' })
+      : '—',
+  }
+}
+
 function App() {
   const [showAdmin, setShowAdmin] = useState(false)
   const [showLogin, setShowLogin] = useState(false)
@@ -169,9 +205,13 @@ function App() {
   const [customer, setCustomer] = useState<Customer | null>(null)
   const [showCustomerProfile, setShowCustomerProfile] = useState(false)
   const [activeNav, setActiveNav] = useState('Paquetes')
-  const [packages, setPackages] = useState(initialPackages)
+  const [packages, setPackages] = useState<PackageItem[]>([])
   const [points, setPoints] = useState(initialPoints)
-  const [selectedPackage, setSelectedPackage] = useState(initialPackages[0])
+  const [selectedPackage, setSelectedPackage] = useState<PackageItem | null>(null)
+  const [adminOrdersLoading, setAdminOrdersLoading] = useState(false)
+  const [adminOrdersError, setAdminOrdersError] = useState('')
+  const [adminOrdersRefresh, setAdminOrdersRefresh] = useState(0)
+  const [statusSaving, setStatusSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('Todos los estados')
   const [showPointModal, setShowPointModal] = useState(false)
@@ -201,6 +241,32 @@ function App() {
     const matchesStatus = statusFilter === 'Todos los estados' || item.status === statusFilter
     return matchesSearch && matchesStatus
   }), [packages, search, statusFilter])
+
+  useEffect(() => {
+    if (!showAdmin) return
+    let active = true
+    async function loadAdminOrders() {
+      setAdminOrdersLoading(true)
+      setAdminOrdersError('')
+      try {
+        const { data, error } = await supabase.rpc('get_admin_customer_orders')
+        if (error) throw error
+        if (!Array.isArray(data)) throw new Error('Supabase devolvió una lista de pedidos no válida.')
+        const rows: unknown[] = data
+        const loadedPackages = rows.map(mapAdminOrder)
+        if (!active) return
+        setPackages(loadedPackages)
+        setSelectedPackage(loadedPackages[0] || null)
+      } catch (cause: unknown) {
+        if (active) setAdminOrdersError(getAdminAuthError(cause) || 'No se pudieron cargar los pedidos de clientes.')
+      } finally {
+        if (active) setAdminOrdersLoading(false)
+      }
+    }
+
+    void loadAdminOrders()
+    return () => { active = false }
+  }, [showAdmin, adminOrdersRefresh])
 
   const notify = (message: string) => {
     setToast(message)
@@ -308,19 +374,54 @@ function App() {
     }
   }
 
-  const verifyDelivery = () => {
+  const persistOrderStatus = async (item: PackageItem, status: PackageStatus) => {
+    const { error } = await supabase.rpc('admin_update_customer_order_status', {
+      order_id: item.id,
+      new_status: status,
+    })
+    if (error) throw error
+
+    const updatedPackage = {
+      ...item,
+      status,
+      deliveryDate: status === 'Entregado'
+        ? new Date().toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' })
+        : '—',
+    }
+    setPackages((current) => current.map((currentItem) => currentItem.id === item.id ? updatedPackage : currentItem))
+    setSelectedPackage((current) => current?.id === item.id ? updatedPackage : current)
+  }
+
+  const changeOrderStatus = async (item: PackageItem, status: PackageStatus) => {
+    setStatusSaving(true)
+    try {
+      await persistOrderStatus(item, status)
+      notify('Estado del pedido actualizado.')
+    } catch (cause: unknown) {
+      notify(getAdminAuthError(cause) || 'No se pudo actualizar el pedido.')
+    } finally {
+      setStatusSaving(false)
+    }
+  }
+
+  const verifyDelivery = async () => {
+    if (!selectedPackage) return
     if (verifyCode.trim().toUpperCase() !== selectedPackage.pickupCode) {
       setVerifyError('El código no coincide con este paquete.')
       return
     }
-    setPackages((current) => current.map((item) => item.id === selectedPackage.id
-      ? { ...item, status: 'Entregado', deliveryDate: new Date().toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' }) }
-      : item))
-    setSelectedPackage((current) => ({ ...current, status: 'Entregado', deliveryDate: 'Ahora' }))
-    setVerifyCode('')
-    setVerifyError('')
-    setShowVerifyModal(false)
-    notify('Entrega confirmada y registrada')
+    setStatusSaving(true)
+    try {
+      await persistOrderStatus(selectedPackage, 'Entregado')
+      setVerifyCode('')
+      setVerifyError('')
+      setShowVerifyModal(false)
+      notify('Entrega confirmada y registrada')
+    } catch (cause: unknown) {
+      setVerifyError(getAdminAuthError(cause) || 'No se pudo actualizar el pedido.')
+    } finally {
+      setStatusSaving(false)
+    }
   }
 
   const createPoint = (event: React.FormEvent<HTMLFormElement>) => {
@@ -425,8 +526,12 @@ function App() {
                 <option>Todos los estados</option>
                 {statusOptions.map((status) => <option key={status}>{status}</option>)}
               </select>
-              <button className="primary-button" onClick={() => notify('Nuevo paquete registrado')}>
-                <Plus size={18} /> Nuevo paquete
+              <button
+                className="primary-button"
+                onClick={() => setAdminOrdersRefresh((current) => current + 1)}
+                disabled={adminOrdersLoading}
+              >
+                Actualizar pedidos
               </button>
             </section>
 
@@ -445,7 +550,7 @@ function App() {
                     {filteredPackages.map((item) => (
                       <tr
                         key={item.id}
-                        className={selectedPackage.id === item.id ? 'selected-row' : ''}
+                        className={selectedPackage?.id === item.id ? 'selected-row' : ''}
                         onClick={() => setSelectedPackage(item)}
                       >
                         <td><strong>{item.tracking}</strong></td>
@@ -456,48 +561,71 @@ function App() {
                     ))}
                   </tbody>
                 </table>
-                {filteredPackages.length === 0 && <div className="empty-state">No se encontraron paquetes.</div>}
+                {adminOrdersLoading && <div className="empty-state">Cargando pedidos de clientes…</div>}
+                {adminOrdersError && <div className="form-error" role="alert">{adminOrdersError}</div>}
+                {!adminOrdersLoading && filteredPackages.length === 0 && (
+                  <div className="empty-state">
+                    {packages.length === 0 ? 'Todavía no hay pedidos enviados por clientes.' : 'No se encontraron pedidos.'}
+                  </div>
+                )}
               </section>
 
               <aside className="detail-card">
-                <div className="detail-header">
-                  <div>
-                    <span className="eyebrow">PAQUETE</span>
-                    <h2>{selectedPackage.tracking}</h2>
-                  </div>
-                  <StatusBadge status={selectedPackage.status} />
-                </div>
-                <div className="detail-section">
-                  <span className="detail-label">Cliente</span>
-                  <strong>{selectedPackage.customer}</strong>
-                </div>
-                <div className="detail-section">
-                  <span className="detail-label">Punto de recogida</span>
-                  <strong><MapPin size={15} /> {selectedPackage.point}</strong>
-                </div>
-                <div className="detail-grid">
-                  <div><span className="detail-label">Recepción</span><strong>{selectedPackage.received}</strong></div>
-                  <div><span className="detail-label">Entrega</span><strong>{selectedPackage.deliveryDate}</strong></div>
-                </div>
-                <div className="detail-section status-section">
-                  <span className="detail-label">Estado logístico</span>
-                  <select
-                    value={selectedPackage.status}
-                    onChange={(event) => {
-                      const nextStatus = event.target.value as PackageStatus
-                      setPackages((current) => current.map((item) => item.id === selectedPackage.id ? { ...item, status: nextStatus } : item))
-                      setSelectedPackage((current) => ({ ...current, status: nextStatus }))
-                    }}
-                  >
-                    {statusOptions.map((status) => <option key={status}>{status}</option>)}
-                  </select>
-                </div>
-                {selectedPackage.status !== 'Entregado' ? (
-                  <button className="verify-button" onClick={() => setShowVerifyModal(true)} disabled={selectedPackage.status !== 'Disponible para recoger'}>
-                    <ClipboardCheck size={18} /> Verificar y entregar
-                  </button>
+                {selectedPackage ? (
+                  <>
+                    <div className="detail-header">
+                      <div>
+                        <span className="eyebrow">PEDIDO DE CLIENTE</span>
+                        <h2>{selectedPackage.tracking}</h2>
+                      </div>
+                      <StatusBadge status={selectedPackage.status} />
+                    </div>
+                    <div className="detail-section">
+                      <span className="detail-label">Cliente</span>
+                      <strong>{selectedPackage.customer}</strong>
+                      <span>{selectedPackage.customerPhone}</span>
+                    </div>
+                    <div className="detail-section">
+                      <span className="detail-label">Punto de recogida</span>
+                      <strong><MapPin size={15} /> {selectedPackage.point}</strong>
+                    </div>
+                    <div className="detail-grid">
+                      <div><span className="detail-label">Recepción</span><strong>{selectedPackage.received}</strong></div>
+                      <div><span className="detail-label">Entrega</span><strong>{selectedPackage.deliveryDate}</strong></div>
+                    </div>
+                    <div className="detail-section status-section">
+                      <span className="detail-label">Estado logístico</span>
+                      <select
+                        value={selectedPackage.status}
+                        disabled={statusSaving}
+                        onChange={(event) => {
+                          const nextStatus = statusOptions.find((status) => status === event.target.value)
+                          if (nextStatus && nextStatus !== 'Entregado') {
+                            void changeOrderStatus(selectedPackage, nextStatus)
+                          }
+                        }}
+                      >
+                        {statusOptions
+                          .filter((status) => status !== 'Entregado' || selectedPackage.status === 'Entregado')
+                          .map((status) => <option key={status}>{status}</option>)}
+                      </select>
+                    </div>
+                    {selectedPackage.status !== 'Entregado' ? (
+                      <button
+                        className="verify-button"
+                        onClick={() => setShowVerifyModal(true)}
+                        disabled={selectedPackage.status !== 'Disponible para recoger' || statusSaving}
+                      >
+                        <ClipboardCheck size={18} /> Verificar y entregar
+                      </button>
+                    ) : (
+                      <div className="delivered-note"><ClipboardCheck size={17} /> Entrega registrada</div>
+                    )}
+                  </>
                 ) : (
-                  <div className="delivered-note"><ClipboardCheck size={17} /> Entrega registrada</div>
+                  <div className="empty-state">
+                    {adminOrdersLoading ? 'Cargando pedido…' : 'Selecciona un pedido de cliente para ver sus detalles.'}
+                  </div>
                 )}
               </aside>
             </div>
@@ -549,14 +677,14 @@ function App() {
         </div>
       )}
 
-      {showVerifyModal && (
+      {showVerifyModal && selectedPackage && (
         <div className="modal-backdrop" onMouseDown={() => setShowVerifyModal(false)}>
           <div className="modal verify-modal" onMouseDown={(event) => event.stopPropagation()}>
             <div className="modal-header"><div><span className="eyebrow">VERIFICACIÓN</span><h2>Confirmar recogida</h2></div><button className="icon-button" onClick={() => setShowVerifyModal(false)}><X size={19} /></button></div>
             <p className="verify-copy">Ingrese el código privado proporcionado por el cliente para <strong>{selectedPackage.tracking}</strong>.</p>
             <label>Código de recogida<input className="code-input" value={verifyCode} onChange={(event) => { setVerifyCode(event.target.value); setVerifyError('') }} placeholder="••••••" autoComplete="off" /></label>
             {verifyError && <div className="form-error">{verifyError}</div>}
-            <div className="modal-actions"><button className="secondary-button" onClick={() => setShowVerifyModal(false)}>Cancelar</button><button className="verify-button" onClick={verifyDelivery}><ClipboardCheck size={18} /> Confirmar entrega</button></div>
+            <div className="modal-actions"><button className="secondary-button" onClick={() => setShowVerifyModal(false)}>Cancelar</button><button className="verify-button" onClick={verifyDelivery} disabled={statusSaving}><ClipboardCheck size={18} /> {statusSaving ? 'Guardando…' : 'Confirmar entrega'}</button></div>
           </div>
         </div>
       )}

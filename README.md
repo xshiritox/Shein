@@ -16,7 +16,7 @@ The development command starts both the Vite website and the local API. Customer
 ## Supabase customer accounts
 
 1. In Supabase, enable the Email provider and disable **Confirm email** so registration starts a session immediately. The app does not require the Phone provider or an SMS service.
-2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, administrator allowlist, access policies, and protected pickup-code function.
+2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, administrator allowlist, access policies, and protected customer/admin order functions.
 3. In **Authentication → Users**, create an administrator user with email `admin@accounts.cupack.invalid` and a strong password. Then run the SQL below, replacing the email only if you chose a different one:
 
    ```sql
@@ -32,6 +32,6 @@ Customer registration collects full name, phone number, and a password of at lea
 
 Supabase Auth has no password login by phone without an SMS provider, so the app maps each phone number to an internal, non-deliverable email address. Customers do not need an email address. Existing local accounts must register again in Supabase using the same phone number; their previous orders are reassociated with the new Supabase account when they first sign in.
 
-Netlify supports customer registration, sign-in, order creation, order history, and administrator sign-in directly through Supabase. The administrator panel's package data and management actions are still local in-memory state and are not yet connected to `customer_orders`.
+Netlify supports customer registration, sign-in, order creation, order history, and administrator sign-in directly through Supabase. The administrator package list and order status changes use customer orders from `customer_orders`; other operational modules, such as pickup-point management, are still local in-memory state.
 
 For deployment beyond a local prototype, use HTTPS and a production database with backups and access controls.
