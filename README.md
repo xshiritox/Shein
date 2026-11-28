@@ -30,6 +30,8 @@ The admin login form uses username `Admin` and the password for that Supabase us
 
 Customer registration collects full name, phone number, and a password of at least eight characters. Customers sign in with their phone and password; phone confirmation and SMS are not used. Eight-digit Cuban numbers are automatically prefixed with `+53`; other numbers should include their country code. For each Shein product, customers enter its link and displayed price. Before submitting, they see each price with a 30% increase and the total, rounded to two decimal places. Orders are associated with the Supabase user ID and appear in that customer's profile.
 
+The pickup point is open Monday through Friday from 9:00 a.m. to 10:00 p.m. and closed on Saturdays and Sundays.
+
 Supabase Auth has no password login by phone without an SMS provider, so the app maps each phone number to an internal, non-deliverable email address. Customers do not need an email address. Existing local accounts must register again in Supabase using the same phone number; their previous orders are reassociated with the new Supabase account when they first sign in.
 
 Netlify supports customer registration, sign-in, order creation, order history, and administrator sign-in directly through Supabase. The administrator package list and order status changes use customer orders from `customer_orders`; other operational modules, such as pickup-point management, are still local in-memory state.

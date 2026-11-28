@@ -31,6 +31,8 @@
 .top-admin { color: #7b8795; font-size: 13px; }
 .content { padding: 24px 34px 34px; }
 .toolbar { display: grid; grid-template-columns: minmax(260px, 1fr) 190px auto; gap: 10px; margin-bottom: 18px; }
+.toolbar-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.toolbar-actions button { white-space: nowrap; }
 .search-wrap { height: 42px; display: flex; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; color: #91a0ad; }
 .search-wrap input { border: 0; outline: 0; width: 100%; color: #263442; }
 .toolbar select { height: 42px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: #647184; padding: 0 12px; }

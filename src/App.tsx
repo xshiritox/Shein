@@ -160,7 +160,7 @@ const initialPoints: PickupPoint[] = [
     name: 'Punto de recogida',
     localities: ['Chaparra', 'Puerto Padre'],
     address: 'Jesús Menéndez, El Batey, calle 13 #2 entre 2 y 4',
-    hours: 'Horario por confirmar',
+    hours: 'Lunes a viernes, de 9:00 a. m. a 10:00 p. m. (cerrado sábados y domingos)',
     active: true,
     packages: 0,
   },
@@ -272,6 +272,7 @@ function App() {
   const [statusSaving, setStatusSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('Todos los estados')
+  const [pointFilter, setPointFilter] = useState<string | null>(null)
   const [showPointModal, setShowPointModal] = useState(false)
   const [showVerifyModal, setShowVerifyModal] = useState(false)
   const [verifyCode, setVerifyCode] = useState('')
@@ -297,8 +298,14 @@ function App() {
   const filteredPackages = useMemo(() => packages.filter((item) => {
     const matchesSearch = `${item.tracking} ${item.customer}`.toLowerCase().includes(search.toLowerCase())
     const matchesStatus = statusFilter === 'Todos los estados' || item.status === statusFilter
-    return matchesSearch && matchesStatus
-  }), [packages, search, statusFilter])
+    const matchesPoint = pointFilter === null || item.point === pointFilter
+    return matchesSearch && matchesStatus && matchesPoint
+  }), [packages, search, statusFilter, pointFilter])
+
+  useEffect(() => {
+    if (filteredPackages.some((item) => item.id === selectedPackage?.id)) return
+    setSelectedPackage(filteredPackages[0] || null)
+  }, [filteredPackages, selectedPackage])
 
   useEffect(() => {
     if (!showAdmin) return
@@ -584,13 +591,20 @@ function App() {
                 <option>Todos los estados</option>
                 {statusOptions.map((status) => <option key={status}>{status}</option>)}
               </select>
-              <button
-                className="primary-button"
-                onClick={() => setAdminOrdersRefresh((current) => current + 1)}
-                disabled={adminOrdersLoading}
-              >
-                Actualizar pedidos
-              </button>
+              <div className="toolbar-actions">
+                {pointFilter && (
+                  <button className="secondary-button" onClick={() => setPointFilter(null)}>
+                    Ver todos los pedidos
+                  </button>
+                )}
+                <button
+                  className="primary-button"
+                  onClick={() => setAdminOrdersRefresh((current) => current + 1)}
+                  disabled={adminOrdersLoading}
+                >
+                  Actualizar pedidos
+                </button>
+              </div>
             </section>
 
             <div className="package-layout">
@@ -623,7 +637,9 @@ function App() {
                 {adminOrdersError && <div className="form-error" role="alert">{adminOrdersError}</div>}
                 {!adminOrdersLoading && filteredPackages.length === 0 && (
                   <div className="empty-state">
-                    {packages.length === 0 ? 'Todavía no hay pedidos enviados por clientes.' : 'No se encontraron pedidos.'}
+                    {pointFilter
+                      ? 'Este punto todavía no tiene pedidos de clientes.'
+                      : packages.length === 0 ? 'Todavía no hay pedidos enviados por clientes.' : 'No se encontraron pedidos.'}
                   </div>
                 )}
               </section>
@@ -725,7 +741,15 @@ function App() {
                   <span className="locality">{point.localities.join(' y ')}</span>
                   <div className="point-info"><MapPin size={15} /><span>{point.address}</span></div>
                   <div className="point-info"><Truck size={15} /><span>{point.hours}</span></div>
-                  <div className="point-footer"><span>{point.packages} pedidos asignados</span><button onClick={() => notify(`Consultando pedidos de ${point.name}`)}>Ver pedidos</button></div>
+                  <div className="point-footer">
+                    <span>{packages.filter((item) => item.point === point.address).length} pedidos asignados</span>
+                    <button onClick={() => {
+                      setPointFilter(point.address)
+                      setSearch('')
+                      setStatusFilter('Todos los estados')
+                      setActiveNav('Paquetes')
+                    }}>Ver pedidos</button>
+                  </div>
                 </article>
               ))}
             </div>
@@ -744,7 +768,7 @@ function App() {
             <label>Nombre del punto<input name="name" required placeholder="Ej. Punto..." /></label>
             <label>Localidad<select name="locality" required><option value="both">Chaparra y Puerto Padre</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option></select></label>
             <label>Dirección<input name="address" required placeholder="Dirección física" /></label>
-            <label>Horario<input name="hours" required placeholder="Ej. Lun–Vie, 8:00–17:00" /></label>
+            <label>Horario<input name="hours" required placeholder="Lun–Vie, 9:00–22:00; cerrado fines de semana" /></label>
             <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setShowPointModal(false)}>Cancelar</button><button className="primary-button" type="submit">Crear punto</button></div>
           </form>
         </div>
@@ -1052,6 +1076,7 @@ function HomePage({
   const [linkError, setLinkError] = useState('')
   const activePoints = points.filter((point) => point.active)
   const availablePoints = activePoints.filter((point) => point.localities.includes(locality as Locality))
+  const selectedPickupPoint = activePoints.find((point) => String(point.id) === pointId)
 
   const openOrder = () => {
     setOrderStep(1)
@@ -1269,6 +1294,7 @@ function HomePage({
                 <p className="verify-copy">Selecciona la localidad y el punto de recogida para continuar con tu pedido.</p>
                 <label>Localidad<select value={locality} onChange={(event) => { setLocality(event.target.value as Locality | ''); setPointId('') }} required><option value="" disabled>Selecciona una localidad</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option></select></label>
                 <label>Punto de recogida<select value={pointId} onChange={(event) => setPointId(event.target.value)} required disabled={!locality || !availablePoints.length}><option value="">{locality ? availablePoints.length ? 'Selecciona un punto' : 'No hay puntos activos en esta localidad' : 'Primero selecciona una localidad'}</option>{availablePoints.map((point) => <option value={point.id} key={point.id}>{point.name} · {point.address}</option>)}</select></label>
+                {selectedPickupPoint && <div className="no-points-note">Horario para recoger: {selectedPickupPoint.hours}</div>}
                 {!availablePoints.length && locality && <div className="no-points-note">Aún no hay puntos habilitados en {locality}. No se puede continuar sin un punto activo.</div>}
                 <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setOrderOpen(false)}>Cancelar</button><button className="primary-button" type="submit" disabled={!locality || !pointId || !availablePoints.some((point) => String(point.id) === pointId)}>Continuar</button></div>
               </form>
@@ -1276,7 +1302,7 @@ function HomePage({
               <form onSubmit={validateOrderLinks}>
                 <div className="order-selection-summary">
                   <MapPin size={16} />
-                  <span><strong>{locality} · {activePoints.find((point) => String(point.id) === pointId)?.name}</strong>{activePoints.find((point) => String(point.id) === pointId)?.address}</span>
+                  <span><strong>{locality} · {selectedPickupPoint?.name}</strong>{selectedPickupPoint?.address}<br />Horario: {selectedPickupPoint?.hours}</span>
                   <button type="button" onClick={() => setOrderStep(1)}>Editar</button>
                 </div>
                 <p className="verify-copy link-instructions">Pega el enlace de cada producto e indica el precio que aparece en Shein.</p>
@@ -1298,7 +1324,7 @@ function HomePage({
               <form onSubmit={finishOrder}>
                 <div className="order-selection-summary">
                   <MapPin size={16} />
-                  <span><strong>{locality} · {activePoints.find((point) => String(point.id) === pointId)?.name}</strong>{activePoints.find((point) => String(point.id) === pointId)?.address}</span>
+                  <span><strong>{locality} · {selectedPickupPoint?.name}</strong>{selectedPickupPoint?.address}<br />Horario: {selectedPickupPoint?.hours}</span>
                   <button type="button" onClick={() => { setOrderStep(1); setLinkError('') }}>Editar</button>
                 </div>
                 <section className="order-price-summary" aria-label="Resumen de precios">
