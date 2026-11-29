@@ -305,8 +305,12 @@ create table if not exists public.transfer_refund_requests (
     check (status in ('pendiente', 'devuelto')),
   created_at timestamptz not null default now(),
   refunded_at timestamptz,
-  refunded_by uuid references auth.users (id)
+  refunded_by uuid references auth.users (id),
+  customer_seen_at timestamptz
 );
+
+alter table public.transfer_refund_requests
+  add column if not exists customer_seen_at timestamptz;
 
 alter table public.transfer_receipts
   add column if not exists exchange_rate numeric;
@@ -344,7 +348,8 @@ grant select (
   amount_cup,
   status,
   created_at,
-  refunded_at
+  refunded_at,
+  customer_seen_at
 ) on table public.transfer_refund_requests to authenticated;
 
 drop policy if exists transfer_refund_requests_select_own on public.transfer_refund_requests;
@@ -726,6 +731,34 @@ $$;
 
 revoke all on function public.customer_request_transfer_refund(uuid, text, text) from public, anon, authenticated;
 grant execute on function public.customer_request_transfer_refund(uuid, text, text) to authenticated;
+
+create or replace function public.customer_mark_transfer_refund_seen(
+  p_refund_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Sign-in required' using errcode = '42501';
+  end if;
+
+  update public.transfer_refund_requests as refunds
+  set customer_seen_at = coalesce(refunds.customer_seen_at, now())
+  where refunds.id = p_refund_id
+    and refunds.user_id = auth.uid()
+    and refunds.status = 'devuelto';
+
+  if not found then
+    raise exception 'Completed refund request not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+revoke all on function public.customer_mark_transfer_refund_seen(uuid) from public, anon, authenticated;
+grant execute on function public.customer_mark_transfer_refund_seen(uuid) to authenticated;
 
 drop function if exists public.get_admin_transfer_receipts();
 create function public.get_admin_transfer_receipts()

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowRight,
@@ -127,6 +127,7 @@ type CustomerTransferRefund = {
   amountCents: number
   createdAt: string
   refundedAt: string | null
+  customerSeenAt: string | null
 }
 
 type CustomerRefundForm = {
@@ -1778,6 +1779,9 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
   const [refundRequestErrors, setRefundRequestErrors] = useState<Record<string, string>>({})
   const [refundRequestBusyId, setRefundRequestBusyId] = useState<string | null>(null)
   const [refundRequestMessage, setRefundRequestMessage] = useState('')
+  const [refundSeenErrors, setRefundSeenErrors] = useState<Record<string, string>>({})
+  const [refundSeenBusyIds, setRefundSeenBusyIds] = useState<Record<string, boolean>>({})
+  const refundSeenInFlight = useRef(new Set<string>())
   const [exchangeRate, setExchangeRate] = useState<number | null>(null)
   const [exchangeRateError, setExchangeRateError] = useState('')
   const [exchangeRateLoading, setExchangeRateLoading] = useState(true)
@@ -1818,12 +1822,20 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
 
             const { data: refundRows, error: refundError } = await supabase
               .from('transfer_refund_requests')
-              .select('id, order_id, amount_cup, status, created_at, refunded_at')
+              .select('id, order_id, amount_cup, status, created_at, refunded_at, customer_seen_at')
               .in('order_id', data.map((row) => row.id))
             if (refundError) throw refundError
             for (const refund of refundRows || []) {
               const amountCents = Math.round(Number(refund.amount_cup) * 100)
-              if (!['pendiente', 'devuelto'].includes(refund.status) || !Number.isSafeInteger(amountCents) || amountCents <= 0) {
+              if (
+                !['pendiente', 'devuelto'].includes(refund.status)
+                || !Number.isSafeInteger(amountCents)
+                || amountCents <= 0
+                || (refund.customer_seen_at !== null && (
+                  typeof refund.customer_seen_at !== 'string'
+                  || Number.isNaN(new Date(refund.customer_seen_at).getTime())
+                ))
+              ) {
                 throw new Error('Supabase devolvió los datos de una devolución no válidos.')
               }
               refundsByOrder.set(refund.order_id, {
@@ -1832,6 +1844,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                 amountCents,
                 createdAt: refund.created_at,
                 refundedAt: refund.refunded_at,
+                customerSeenAt: refund.customer_seen_at,
               })
             }
           }
@@ -1868,6 +1881,60 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
     void loadProfile()
     return () => { active = false }
   }, [customer, profileRefresh])
+
+  const markRefundNotificationSeen = useCallback(async (refundId: string) => {
+    if (refundSeenInFlight.current.has(refundId)) return
+    refundSeenInFlight.current.add(refundId)
+    setRefundSeenBusyIds((current) => ({ ...current, [refundId]: true }))
+    setRefundSeenErrors((current) => ({ ...current, [refundId]: '' }))
+    try {
+      const { error: seenError } = await supabase.rpc('customer_mark_transfer_refund_seen', {
+        p_refund_id: refundId,
+      })
+      if (seenError) throw seenError
+      setProfile((current) => current ? {
+        ...current,
+        orders: current.orders.map((order) => order.transferRefund?.id === refundId
+          ? {
+              ...order,
+              transferRefund: { ...order.transferRefund, customerSeenAt: new Date().toISOString() },
+            }
+          : order),
+      } : current)
+    } catch (cause: unknown) {
+      setRefundSeenErrors((current) => ({
+        ...current,
+        [refundId]: getCustomerOrderError(cause) || 'No se pudo marcar la notificación como vista.',
+      }))
+    } finally {
+      refundSeenInFlight.current.delete(refundId)
+      setRefundSeenBusyIds((current) => ({ ...current, [refundId]: false }))
+    }
+  }, [])
+
+  useEffect(() => {
+    const notifications = document.querySelectorAll<HTMLElement>('[data-refund-notification-id]')
+    if (notifications.length === 0) return
+
+    if (typeof IntersectionObserver === 'undefined') {
+      notifications.forEach((element) => {
+        const refundId = element.dataset.refundNotificationId
+        if (refundId) void markRefundNotificationSeen(refundId)
+      })
+      return
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.25) return
+        const refundId = (entry.target as HTMLElement).dataset.refundNotificationId
+        if (refundId) void markRefundNotificationSeen(refundId)
+      })
+    }, { threshold: 0.25 })
+
+    notifications.forEach((element) => observer.observe(element))
+    return () => observer.disconnect()
+  }, [profile?.orders, markRefundNotificationSeen])
 
   const resubmitTransferReceipt = async (order: CustomerOrder) => {
     const file = resubmissionFiles[order.id]
@@ -1992,6 +2059,35 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
           {error && <div className="profile-message profile-error" role="alert">{error}</div>}
           {resubmissionMessage && <div className="profile-message" role="status">{resubmissionMessage}</div>}
           {refundRequestMessage && <div className="profile-message" role="status">{refundRequestMessage}</div>}
+          {profile?.orders
+            .filter((order) => order.transferRefund?.status === 'devuelto' && !order.transferRefund.customerSeenAt)
+            .map((order) => {
+              const refund = order.transferRefund
+              if (!refund) return null
+              return (
+                <div
+                  className="transfer-refund-notification"
+                  data-refund-notification-id={refund.id}
+                  key={refund.id}
+                  role="status"
+                >
+                  <strong>Tu devolución fue realizada</strong>
+                  <span>El reintegro completo de {formatCupAmount(refund.amountCents)} para el pedido {order.tracking} ya fue registrado.</span>
+                  {refundSeenErrors[refund.id] && (
+                    <>
+                      <span className="refund-notification-error" role="alert">{refundSeenErrors[refund.id]}</span>
+                      <button
+                        type="button"
+                        onClick={() => void markRefundNotificationSeen(refund.id)}
+                        disabled={refundSeenBusyIds[refund.id]}
+                      >
+                        {refundSeenBusyIds[refund.id] ? 'Guardando…' : 'Reintentar'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )
+            })}
           {!loading && !error && profile?.orders.length === 0 && (
             <div className="no-orders"><Package size={26} /><h3>Aún no tienes pedidos</h3><p>Cuando realices un pedido, aquí podrás consultar sus enlaces, destino y estado.</p><button className="hero-primary" onClick={onBack}>Volver e iniciar un pedido <ArrowRight size={16} /></button></div>
           )}
@@ -2054,12 +2150,6 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                   <div className="transfer-refund-status" role="status">
                     <strong>Devolución solicitada</strong>
                     <span>Importe completo: {formatCupAmount(order.transferRefund.amountCents)}. Está pendiente de que administración realice el reintegro.</span>
-                  </div>
-                )}
-                {order.transferRefund?.status === 'devuelto' && (
-                  <div className="transfer-refund-status completed" role="status">
-                    <strong>Devolución realizada</strong>
-                    <span>Se registró el reintegro completo de {formatCupAmount(order.transferRefund.amountCents)}.</span>
                   </div>
                 )}
                 {order.transferReceipt?.status === 'rechazado' && !order.transferRefund && (

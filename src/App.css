@@ -162,7 +162,12 @@ tbody tr:hover { background: #fafcfc; }
 .refund-manual-note { border-radius: 7px; background: #f2edfb; padding: 10px 12px; }
 .transfer-refund-status { display: grid; gap: 5px; margin-top: 16px; border-radius: 8px; background: #fff5dd; padding: 12px 14px; color: #795b1e; font-size: 12px; line-height: 1.5; }
 .transfer-refund-status strong { font-size: 13px; }
-.transfer-refund-status.completed { background: #eaf5ef; color: #347253; }
+.transfer-refund-notification { display: grid; gap: 5px; margin: 14px 0; border: 1px solid #cfe7d7; border-radius: 8px; background: #eaf5ef; padding: 12px 14px; color: #347253; font-size: 12px; line-height: 1.5; }
+.transfer-refund-notification strong { font-size: 13px; }
+.transfer-refund-notification button { justify-self: start; border: 0; background: transparent; padding: 4px 0; color: #246340; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.transfer-refund-notification button:focus-visible { outline: 2px solid #347253; outline-offset: 3px; }
+.transfer-refund-notification button:disabled { cursor: wait; opacity: 0.7; }
+.refund-notification-error { color: #a6403b; }
 .receipt-file-label { display: grid; gap: 7px; color: #594f64; font-size: 12px; font-weight: 700; }
 .receipt-file-label input { height: auto; min-height: 40px; padding: 8px; }
 .receipt-file-name { margin-top: 8px; color: #5b359e; font-size: 12px; overflow-wrap: anywhere; }
