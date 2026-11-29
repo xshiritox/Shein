@@ -134,6 +134,97 @@ create policy admin_users_select_self
   to authenticated
   using ((select auth.uid()) = user_id);
 
+create table if not exists public.payment_settings (
+  id boolean primary key default true check (id),
+  card_number text not null,
+  phone_number text not null,
+  exchange_rate numeric not null check (exchange_rate > 0 and exchange_rate <= 1000000),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.payment_settings enable row level security;
+revoke all on table public.payment_settings from public, anon, authenticated;
+
+create or replace function public.get_customer_payment_settings()
+returns table (
+  card_number text,
+  phone_number text,
+  exchange_rate numeric
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Sign-in required' using errcode = '42501';
+  end if;
+
+  return query
+  select settings.card_number, settings.phone_number, settings.exchange_rate
+  from public.payment_settings as settings
+  where settings.id = true;
+end;
+$$;
+
+revoke all on function public.get_customer_payment_settings() from public, anon, authenticated;
+grant execute on function public.get_customer_payment_settings() to authenticated;
+
+create or replace function public.admin_update_payment_settings(
+  p_card_number text,
+  p_phone_number text,
+  p_exchange_rate numeric
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  normalized_card text;
+  normalized_phone text;
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  normalized_card := regexp_replace(coalesce(p_card_number, ''), '[^0-9]', '', 'g');
+  if length(normalized_card) <> 16 then
+    raise exception 'Card number must contain 16 digits' using errcode = '22023';
+  end if;
+
+  normalized_phone := regexp_replace(coalesce(p_phone_number, ''), '[^0-9]', '', 'g');
+  if length(normalized_phone) = 8 then
+    normalized_phone := '+53' || normalized_phone;
+  elsif length(normalized_phone) = 10 and left(normalized_phone, 2) = '53' then
+    normalized_phone := '+' || normalized_phone;
+  else
+    raise exception 'Phone number must be a Cuban number' using errcode = '22023';
+  end if;
+
+  if p_exchange_rate is null or p_exchange_rate <= 0 or p_exchange_rate > 1000000 then
+    raise exception 'Exchange rate must be between zero and one million' using errcode = '22023';
+  end if;
+
+  insert into public.payment_settings (id, card_number, phone_number, exchange_rate, updated_at)
+  values (true, normalized_card, normalized_phone, p_exchange_rate, now())
+  on conflict (id) do update
+  set
+    card_number = excluded.card_number,
+    phone_number = excluded.phone_number,
+    exchange_rate = excluded.exchange_rate,
+    updated_at = excluded.updated_at;
+end;
+$$;
+
+revoke all on function public.admin_update_payment_settings(text, text, numeric) from public, anon, authenticated;
+grant execute on function public.admin_update_payment_settings(text, text, numeric) to authenticated;
+
 create or replace function public.get_customer_pickup_code(order_id uuid)
 returns text
 language sql

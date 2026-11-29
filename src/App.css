@@ -140,9 +140,30 @@ tbody tr:hover { background: #fafcfc; }
 .order-price-summary-heading, .order-price-total { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .order-price-summary-heading strong, .order-price-total strong { color: #36594d; font-size: 12px; }
 .order-price-summary-heading span { color: #758780; font-size: 11px; }
-.order-price-row { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); gap: 6px; color: #758780; font-size: 10px; }
+.order-price-row { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr)); gap: 6px; color: #758780; font-size: 10px; }
 .order-price-row strong { color: #36594d; text-align: right; }
 .order-price-total { border-top: 1px solid #e5ece7; padding-top: 8px; color: #36594d; font-size: 12px; font-weight: 700; }
+.order-modal { max-height: calc(100vh - 32px); overflow-y: auto; }
+.order-modal .primary-button { text-decoration: none; }
+.payment-instructions { display: grid; gap: 10px; margin-top: 12px; padding: 14px; border: 1px solid #e9e1f3; border-radius: 9px; background: #f7f3fc; color: #3c2a52; }
+.payment-instructions > strong { font-size: 13px; }
+.payment-instructions > div { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+.payment-instructions > div span { color: #756a82; }
+.payment-instructions > div b { text-align: right; overflow-wrap: anywhere; }
+.payment-instructions p { margin: 0; color: #6d6278; font-size: 11px; line-height: 1.5; }
+.confirmation-total { margin-top: 14px; }
+.transfer-confirmation { display: grid !important; grid-template-columns: 18px 1fr; align-items: start; gap: 9px !important; margin-top: 14px !important; color: #57496a !important; font-size: 12px !important; font-weight: 500 !important; line-height: 1.5; }
+.transfer-confirmation input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: #7544dc; }
+.settings-card { max-width: 760px; padding: 26px; border: 1px solid #e8e2ef; border-radius: 13px; background: #fff; box-shadow: 0 8px 26px #25133a08; }
+.settings-heading h2 { margin: 5px 0 7px; color: #211a2b; font-size: 21px; }
+.settings-heading p { max-width: 580px; margin: 0; color: #706779; font-size: 13px; line-height: 1.6; }
+.payment-settings-form { display: grid; gap: 14px; max-width: 520px; margin-top: 24px; }
+.payment-settings-form label { display: grid; gap: 7px; color: #51475e; font-size: 12px; font-weight: 700; }
+.payment-settings-form input { width: 100%; height: 42px; border: 1px solid #e4ddec; border-radius: 8px; padding: 0 11px; color: #211a2b; background: #fff; }
+.payment-settings-form input:focus { border-color: #8552e8; box-shadow: 0 0 0 3px #8552e81c; outline: 0; }
+.settings-actions { display: flex; justify-content: flex-start; }
+.settings-success { color: #2e7658; font-size: 12px; }
+.settings-card .profile-message { margin-top: 16px; padding: 12px; }
 .contact-heading { margin-top: 15px; }
 .contact-heading .verify-copy { margin-bottom: 5px; }
 .contact-heading > span { color: #8a9692; font-size: 10px; }

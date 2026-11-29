@@ -16,7 +16,7 @@ The development command starts both the Vite website and the local API. Customer
 ## Supabase customer accounts
 
 1. In Supabase, enable the Email provider and disable **Confirm email** so registration starts a session immediately. The app does not require the Phone provider or an SMS service.
-2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, including Shein product prices and details, administrator allowlist, access policies, and protected customer/admin order functions. The admin panel can update or permanently delete a customer order from its details.
+2. In the Supabase SQL Editor, run `supabase/schema.sql` to create the customer orders table, including Shein product prices and details, administrator allowlist, access policies, protected customer/admin order functions, and admin-managed payment settings. The admin panel can update or permanently delete a customer order from its details.
 3. In **Authentication → Users**, create an administrator user with email `admin@accounts.cupack.invalid` and a strong password. Then run the SQL below, replacing the email only if you chose a different one:
 
    ```sql
@@ -28,7 +28,11 @@ The development command starts both the Vite website and the local API. Customer
 
 The admin login form uses username `Admin` and the password for that Supabase user. The Supabase URL and publishable key are configured directly in `src/supabase.ts`, so customer and administrator sign-in do not depend on `.env.local` or Netlify environment variables. Only use a publishable/anon key there; never put a `service_role` or secret key in frontend code.
 
-Customer registration collects full name, phone number, and a password of at least eight characters. Customers sign in with their phone and password; phone confirmation and SMS are not used. Eight-digit Cuban numbers are automatically prefixed with `+53`; other numbers should include their country code. For each Shein product, customers enter its link and displayed price, and can optionally add product details such as size, color, or model. Before submitting, they see each price with a 30% increase and the total, rounded to two decimal places. Orders are associated with the Supabase user ID and appear in that customer's profile.
+Customer registration collects full name, phone number, and a password of at least eight characters. Customers sign in with their phone and password; phone confirmation and SMS are not used. Eight-digit Cuban numbers are automatically prefixed with `+53`; other numbers should include their country code. For each Shein product, customers enter its link and displayed price, and can optionally add product details such as size, color, or model.
+
+After running the schema and adding the administrator account, open the admin panel's **Configuración** page and save the CUP transfer card, Cuban WhatsApp number, and USD-to-CUP exchange rate (initial rate: 975 CUP per USD). The rate can be changed there at any time. Authenticated customers see these details in checkout. Step 3 calculates the transfer using only the listed Shein prices, converted to CUP; the 30% service charge is due when the order is delivered. In step 4, the customer opens WhatsApp with **“Comprobar Trasferencia”** prefilled, sends it, and confirms in the site before the order is saved. WhatsApp does not send or verify the transfer automatically.
+
+Orders are associated with the Supabase user ID and appear in that customer's profile.
 
 The pickup point is open Monday through Friday from 9:00 a.m. to 10:00 p.m. and closed on Saturdays and Sundays.
 

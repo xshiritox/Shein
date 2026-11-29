@@ -81,6 +81,18 @@ type PickupPoint = {
   packages: number
 }
 
+type PaymentSettings = {
+  cardNumber: string
+  phoneNumber: string
+  exchangeRate: number
+}
+
+type PaymentSettingsForm = {
+  cardNumber: string
+  phoneNumber: string
+  exchangeRate: string
+}
+
 type Customer = {
   id: string
   fullName: string
@@ -270,6 +282,34 @@ function formatPrice(cents: number) {
   })
 }
 
+function formatCupAmount(cents: number) {
+  return `${formatPrice(cents)} CUP`
+}
+
+function mapPaymentSettings(value: unknown): PaymentSettings {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Supabase devolvió la configuración de pago con formato no válido.')
+  }
+  const row = value as Record<string, unknown>
+  const exchangeRate = Number(row.exchange_rate)
+  if (
+    typeof row.card_number !== 'string'
+    || !/^\d{16}$/.test(row.card_number)
+    || typeof row.phone_number !== 'string'
+    || !/^\+53\d{8}$/.test(row.phone_number)
+    || !Number.isFinite(exchangeRate)
+    || exchangeRate <= 0
+    || exchangeRate > 1000000
+  ) {
+    throw new Error('La configuración de pago está incompleta. Revisa el panel de administración.')
+  }
+  return {
+    cardNumber: row.card_number,
+    phoneNumber: row.phone_number,
+    exchangeRate,
+  }
+}
+
 function keepSheinUrl(value: string) {
   const match = value.match(/https?:\/\/[^\s]+/i)
   if (!match) return value.trim()
@@ -292,6 +332,15 @@ function App() {
   const [adminOrdersError, setAdminOrdersError] = useState('')
   const [adminOrdersRefresh, setAdminOrdersRefresh] = useState(0)
   const [statusSaving, setStatusSaving] = useState(false)
+  const [paymentSettingsForm, setPaymentSettingsForm] = useState<PaymentSettingsForm>({
+    cardNumber: '',
+    phoneNumber: '',
+    exchangeRate: '975',
+  })
+  const [paymentSettingsLoading, setPaymentSettingsLoading] = useState(false)
+  const [paymentSettingsSaving, setPaymentSettingsSaving] = useState(false)
+  const [paymentSettingsError, setPaymentSettingsError] = useState('')
+  const [paymentSettingsMessage, setPaymentSettingsMessage] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('Todos los estados')
   const [pointFilter, setPointFilter] = useState<string | null>(null)
@@ -357,6 +406,35 @@ function App() {
     void loadAdminOrders()
     return () => { active = false }
   }, [showAdmin, adminOrdersRefresh])
+
+  useEffect(() => {
+    if (!showAdmin || activeNav !== 'Configuración') return
+    let active = true
+    async function loadPaymentSettings() {
+      setPaymentSettingsLoading(true)
+      setPaymentSettingsError('')
+      setPaymentSettingsMessage('')
+      try {
+        const { data, error } = await supabase.rpc('get_customer_payment_settings')
+        if (error) throw error
+        if (!Array.isArray(data)) throw new Error('Supabase devolvió la configuración de pago con formato no válido.')
+        if (!active || data.length === 0) return
+        const settings = mapPaymentSettings(data[0])
+        setPaymentSettingsForm({
+          cardNumber: settings.cardNumber.replace(/(\d{4})(?=\d)/g, '$1 '),
+          phoneNumber: settings.phoneNumber,
+          exchangeRate: String(settings.exchangeRate),
+        })
+      } catch (cause: unknown) {
+        if (active) setPaymentSettingsError(getAdminAuthError(cause) || 'No se pudo cargar la configuración de pago.')
+      } finally {
+        if (active) setPaymentSettingsLoading(false)
+      }
+    }
+
+    void loadPaymentSettings()
+    return () => { active = false }
+  }, [showAdmin, activeNav])
 
   const notify = (message: string) => {
     setToast(message)
@@ -533,6 +611,48 @@ function App() {
       setDeleteOrderError(getAdminAuthError(cause) || 'No se pudo eliminar el pedido.')
     } finally {
       setDeleteOrderBusy(false)
+    }
+  }
+
+  const savePaymentSettings = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setPaymentSettingsError('')
+    setPaymentSettingsMessage('')
+
+    const cardNumber = paymentSettingsForm.cardNumber.replace(/\D/g, '')
+    const phoneNumber = toE164Phone(paymentSettingsForm.phoneNumber)
+    const exchangeRate = Number(paymentSettingsForm.exchangeRate)
+    if (cardNumber.length !== 16) {
+      setPaymentSettingsError('La tarjeta debe tener 16 dígitos.')
+      return
+    }
+    if (!/^\+53\d{8}$/.test(phoneNumber)) {
+      setPaymentSettingsError('Escribe un número cubano válido de 8 dígitos.')
+      return
+    }
+    if (!Number.isFinite(exchangeRate) || exchangeRate <= 0 || exchangeRate > 1000000) {
+      setPaymentSettingsError('La tasa debe estar entre 0 y 1 000 000 CUP por USD.')
+      return
+    }
+
+    setPaymentSettingsSaving(true)
+    try {
+      const { error } = await supabase.rpc('admin_update_payment_settings', {
+        p_card_number: cardNumber,
+        p_phone_number: phoneNumber,
+        p_exchange_rate: exchangeRate,
+      })
+      if (error) throw error
+      setPaymentSettingsForm((current) => ({
+        ...current,
+        cardNumber: cardNumber.replace(/(\d{4})(?=\d)/g, '$1 '),
+        phoneNumber,
+      }))
+      setPaymentSettingsMessage('Datos de pago guardados.')
+    } catch (cause: unknown) {
+      setPaymentSettingsError(getAdminAuthError(cause) || 'No se pudieron guardar los datos de pago.')
+    } finally {
+      setPaymentSettingsSaving(false)
     }
   }
 
@@ -721,8 +841,8 @@ function App() {
                           {product.price !== null && (
                             <strong>
                               Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
-                              {' · Final '}
-                              {formatPrice(calculatePriceBreakdown(product.price).finalCents)}
+                              {' · Servicio al entregar '}
+                              {formatPrice(calculatePriceBreakdown(product.price).markupCents)}
                             </strong>
                           )}
                         </div>
@@ -816,8 +936,29 @@ function App() {
           </div>
         )}
 
-        {(activeNav === 'Clientes' || activeNav === 'Configuración') && (
+        {activeNav === 'Clientes' && (
           <div className="content placeholder"><Package size={30} /><h2>{activeNav}</h2><p>Este módulo está preparado para integrarse con los datos operativos.</p></div>
+        )}
+
+        {activeNav === 'Configuración' && (
+          <div className="content">
+            <section className="settings-card">
+              <div className="settings-heading">
+                <span className="section-kicker">PAGOS DE PEDIDOS</span>
+                <h2>Datos de transferencia</h2>
+                <p>Estos datos se muestran a clientes autenticados antes de confirmar el pedido. La tasa convierte USD a CUP; el 30% del servicio se cobra al entregar.</p>
+              </div>
+              {paymentSettingsLoading && <div className="profile-message">Cargando configuración…</div>}
+              <form className="payment-settings-form" onSubmit={savePaymentSettings}>
+                <label>Número de tarjeta CUP<input autoComplete="off" inputMode="numeric" value={paymentSettingsForm.cardNumber} onChange={(event) => setPaymentSettingsForm((current) => ({ ...current, cardNumber: event.target.value }))} placeholder="16 dígitos de la tarjeta" maxLength={23} required /></label>
+                <label>Teléfono cubano para confirmar<input type="tel" autoComplete="tel" inputMode="tel" value={paymentSettingsForm.phoneNumber} onChange={(event) => setPaymentSettingsForm((current) => ({ ...current, phoneNumber: event.target.value }))} placeholder="Ej. 50040143" required /></label>
+                <label>Tasa de cambio (CUP por 1 USD)<input type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" value={paymentSettingsForm.exchangeRate} onChange={(event) => setPaymentSettingsForm((current) => ({ ...current, exchangeRate: event.target.value }))} required /></label>
+                {paymentSettingsError && <div className="form-error" role="alert">{paymentSettingsError}</div>}
+                {paymentSettingsMessage && <div className="settings-success" role="status">{paymentSettingsMessage}</div>}
+                <div className="settings-actions"><button className="primary-button" type="submit" disabled={paymentSettingsLoading || paymentSettingsSaving}>{paymentSettingsSaving ? 'Guardando…' : 'Guardar datos de pago'}</button></div>
+              </form>
+            </section>
+          </div>
         )}
       </main>
 
@@ -1086,8 +1227,8 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                     {product.price !== null && (
                       <strong>
                         Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
-                        {' · Final '}
-                        {formatPrice(calculatePriceBreakdown(product.price).finalCents)}
+                        {' · Servicio al entregar '}
+                        {formatPrice(calculatePriceBreakdown(product.price).markupCents)}
                       </strong>
                     )}
                   </div>
@@ -1154,10 +1295,13 @@ function HomePage({
   const [customerAuthMode, setCustomerAuthMode] = useState<'register' | 'login'>('register')
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
   const [pendingOrder, setPendingOrder] = useState(false)
-  const [orderStep, setOrderStep] = useState<1 | 2 | 3>(1)
+  const [orderStep, setOrderStep] = useState<1 | 2 | 3 | 4>(1)
   const [locality, setLocality] = useState<Locality | ''>('')
   const [pointId, setPointId] = useState('')
   const [orderProducts, setOrderProducts] = useState<OrderProductInput[]>([{ link: '', price: '', details: '', detailsOpen: false }])
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettings | null>(null)
+  const [paymentSettingsLoading, setPaymentSettingsLoading] = useState(false)
+  const [transferConfirmed, setTransferConfirmed] = useState(false)
   const [savingOrder, setSavingOrder] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [linkError, setLinkError] = useState('')
@@ -1192,6 +1336,9 @@ function HomePage({
     setLocality('')
     setPointId('')
     setOrderProducts([{ link: '', price: '', details: '', detailsOpen: false }])
+    setPaymentSettings(null)
+    setPaymentSettingsLoading(false)
+    setTransferConfirmed(false)
     setLinkError('')
     setOrderOpen(true)
   }
@@ -1222,7 +1369,7 @@ function HomePage({
     setLinkError('')
   }
 
-  const validateOrderLinks = (event: React.FormEvent<HTMLFormElement>) => {
+  const validateOrderLinks = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setLinkError('')
 
@@ -1262,13 +1409,33 @@ function HomePage({
       return
     }
 
-    setOrderStep(3)
+    setOrderProducts(cleanedProducts)
+    setPaymentSettingsLoading(true)
+    try {
+      const { data, error } = await supabase.rpc('get_customer_payment_settings')
+      if (error) throw error
+      if (!Array.isArray(data) || data.length === 0) {
+        setLinkError('La administración todavía no ha configurado los datos de transferencia.')
+        return
+      }
+      setPaymentSettings(mapPaymentSettings(data[0]))
+      setTransferConfirmed(false)
+      setOrderStep(3)
+    } catch (cause: unknown) {
+      setLinkError(getCustomerOrderError(cause) || 'No se pudieron cargar los datos de transferencia.')
+    } finally {
+      setPaymentSettingsLoading(false)
+    }
   }
 
   const finishOrder = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!customer || !locality || !pointId) {
       setLinkError('Inicia sesión y selecciona un punto de recogida.')
+      return
+    }
+    if (!transferConfirmed) {
+      setLinkError('Confirma que enviaste la transferencia para continuar.')
       return
     }
     setLinkError('')
@@ -1298,6 +1465,12 @@ function HomePage({
       setSavingOrder(false)
     }
   }
+
+  const basePriceCents = orderProducts.map((product) => Math.round(Number(product.price) * 100))
+  const transferCents = basePriceCents.map((cents) => Math.round(cents * (paymentSettings?.exchangeRate ?? 0)))
+  const totalTransferCents = transferCents.reduce((total, cents) => total + cents, 0)
+  const whatsappNumber = paymentSettings?.phoneNumber.replace(/\D/g, '') ?? ''
+  const whatsappUrl = `https://wa.me/${whatsappNumber.length === 8 ? `53${whatsappNumber}` : whatsappNumber}?text=${encodeURIComponent('Comprobar Trasferencia')}`
 
   return (
     <div className="home-page">
@@ -1434,7 +1607,7 @@ function HomePage({
       {orderOpen && (
         <div className="modal-backdrop" onMouseDown={() => setOrderOpen(false)}>
           <div className="modal order-modal" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="modal-header"><div><span className="eyebrow">PEDIDO · PASO {orderStep} DE 3</span><h2>{orderStep === 1 ? 'Elige dónde recoger' : orderStep === 2 ? 'Añade tus enlaces de Shein' : 'Tus datos de contacto'}</h2></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={() => setOrderOpen(false)}><X size={19} /></button></div>
+            <div className="modal-header"><div><span className="eyebrow">PEDIDO · PASO {orderStep} DE 4</span><h2>{orderStep === 1 ? 'Elige dónde recoger' : orderStep === 2 ? 'Añade tus enlaces de Shein' : orderStep === 3 ? 'Realiza la transferencia' : 'Confirma tu pedido'}</h2></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={() => setOrderOpen(false)}><X size={19} /></button></div>
             {orderStep === 1 ? (
               <form onSubmit={continueOrder}>
                 <p className="verify-copy">Selecciona la localidad y el punto de recogida para continuar con tu pedido.</p>
@@ -1487,51 +1660,68 @@ function HomePage({
                 </div>
                 <button className="add-link" type="button" disabled={orderProducts.length >= 8} onClick={() => { setOrderProducts((current) => [...current, { link: '', price: '', details: '', detailsOpen: false }]); setLinkError('') }}><Plus size={16} /> Añadir otro enlace</button>
                 {linkError && <div className="form-error">{linkError}</div>}
-                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(1); setLinkError('') }}>Volver</button><button className="primary-button" type="submit">Continuar</button></div>
+                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(1); setLinkError('') }}>Volver</button><button className="primary-button" type="submit" disabled={paymentSettingsLoading}>{paymentSettingsLoading ? 'Cargando pago…' : 'Continuar'}</button></div>
               </form>
             ) : null}
-            {orderStep === 3 && (
-              <form onSubmit={finishOrder}>
+            {orderStep === 3 && paymentSettings && (
+              <div>
                 <div className="order-selection-summary">
                   <MapPin size={16} />
                   <span><strong>{locality} · {selectedPickupPoint?.name}</strong>{selectedPickupPoint?.address}<br />Horario: {selectedPickupPoint?.hours}</span>
-                  <button type="button" onClick={() => { setOrderStep(1); setLinkError('') }}>Editar</button>
+                  <button type="button" onClick={() => { setOrderStep(1); setLinkError('') }}>Editar recogida</button>
                 </div>
                 <section className="order-price-summary" aria-label="Resumen de precios">
                   <div className="order-price-summary-heading">
-                    <strong>Precio final para el cliente</strong>
-                    <span>Precio Shein + 30%</span>
+                    <strong>Transferencia inicial</strong>
+                    <span>Solo el precio de SHEIN, sin el 30%</span>
                   </div>
-                  {orderProducts.map((product, index) => {
-                    const breakdown = calculatePriceBreakdown(Number(product.price))
+                  {orderProducts.map((_, index) => {
                     return (
                       <div className="order-price-row" key={`price-${index}`}>
                         <span>Producto {index + 1}</span>
-                        <span>Shein {formatPrice(breakdown.baseCents)}</span>
-                        <span>+30% {formatPrice(breakdown.markupCents)}</span>
-                        <strong>{formatPrice(breakdown.finalCents)}</strong>
+                        <span>{formatPrice(basePriceCents[index])} USD</span>
+                        <strong>{formatCupAmount(transferCents[index])}</strong>
                       </div>
                     )
                   })}
                   <div className="order-price-total">
-                    <span>Total final</span>
-                    <strong>{formatPrice(orderProducts.reduce(
-                      (total, product) => total + calculatePriceBreakdown(Number(product.price)).finalCents,
-                      0,
-                    ))}</strong>
+                    <span>Total a transferir · {formatPrice(basePriceCents.reduce((total, cents) => total + cents, 0))} USD</span>
+                    <strong>{formatCupAmount(totalTransferCents)}</strong>
                   </div>
                 </section>
-                <div className="contact-heading">
-                  <p className="verify-copy">Déjanos estos datos para poder localizarte y comunicarnos contigo sobre tu pedido.</p>
-                  <span>{orderProducts.length} {orderProducts.length === 1 ? 'producto de Shein añadido' : 'productos de Shein añadidos'}</span>
+                <div className="payment-instructions">
+                  <strong>Datos para transferir</strong>
+                  <div><span>Tarjeta CUP</span><b>{paymentSettings.cardNumber.replace(/(\d{4})(?=\d)/g, '$1 ')}</b></div>
+                  <div><span>WhatsApp para confirmar</span><b>{paymentSettings.phoneNumber}</b></div>
+                  <div><span>Tasa aplicada</span><b>1 USD = {formatCupAmount(Math.round(paymentSettings.exchangeRate * 100))}</b></div>
+                  <p>El 30% por el servicio no está incluido en esta transferencia; se paga cuando recibas el producto.</p>
+                </div>
+                {linkError && <div className="form-error" role="alert">{linkError}</div>}
+                <div className="modal-actions">
+                  <button type="button" className="secondary-button" onClick={() => { setOrderStep(2); setLinkError('') }}>Volver</button>
+                  <a className="primary-button" href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={() => { setTransferConfirmed(false); setLinkError(''); setOrderStep(4) }}>Continuar a WhatsApp <ArrowRight size={16} /></a>
+                </div>
+              </div>
+            )}
+            {orderStep === 4 && paymentSettings && (
+              <form onSubmit={finishOrder}>
+                <p className="verify-copy">Envía el mensaje prellenado a <strong>{paymentSettings.phoneNumber}</strong> para que podamos comprobar la transferencia. WhatsApp abrirá la conversación; tendrás que pulsar Enviar.</p>
+                <div className="order-price-total confirmation-total">
+                  <span>Transferencia inicial</span>
+                  <strong>{formatCupAmount(totalTransferCents)}</strong>
                 </div>
                 <div className="customer-contact-summary">
                   <div><span>Nombre completo</span><strong>{customer?.fullName}</strong></div>
                   <div><span>Teléfono de contacto</span><strong>{customer?.phone}</strong></div>
+                  <div><span>Recogida</span><strong>{locality} · {selectedPickupPoint?.name}</strong></div>
                   <button type="button" onClick={() => { setOrderOpen(false); onOpenProfile() }}>Ver perfil</button>
                 </div>
+                <label className="transfer-confirmation">
+                  <input type="checkbox" checked={transferConfirmed} onChange={(event) => setTransferConfirmed(event.target.checked)} required />
+                  <span>Confirmo que envié la transferencia y deseo finalizar este pedido. El 30% del servicio se paga al recibirlo.</span>
+                </label>
                 {linkError && <div className="form-error" role="alert">{linkError}</div>}
-                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(2); setLinkError('') }}>Volver</button><button className="primary-button" type="submit" disabled={savingOrder}>{savingOrder ? 'Guardando…' : 'Finalizar pedido'}</button></div>
+                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(3); setLinkError('') }}>Volver</button><button className="primary-button" type="submit" disabled={savingOrder || !transferConfirmed}>{savingOrder ? 'Guardando…' : 'Finalizar pedido'}</button></div>
               </form>
             )}
           </div>
