@@ -17,7 +17,8 @@ create table if not exists public.customer_orders (
       'Recibido en Cuba',
       'En traslado',
       'Disponible para recoger',
-      'Entregado'
+      'Entregado',
+      'Devuelto'
     )),
   pickup_code text not null default upper(replace(gen_random_uuid()::text, '-', '')),
   created_at timestamptz not null default now(),
@@ -36,7 +37,8 @@ alter table public.customer_orders
     'Recibido en Cuba',
     'En traslado',
     'Disponible para recoger',
-    'Entregado'
+    'Entregado',
+    'Devuelto'
   ));
 
 alter table public.customer_orders
@@ -290,6 +292,21 @@ create table if not exists public.transfer_receipts (
   reviewed_by uuid references auth.users (id)
 );
 
+create table if not exists public.transfer_refund_requests (
+  id uuid primary key default gen_random_uuid(),
+  receipt_id uuid not null unique references public.transfer_receipts (id) on delete cascade,
+  order_id uuid not null unique references public.customer_orders (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  destination_card text not null,
+  destination_phone text not null,
+  amount_cup numeric not null check (amount_cup > 0),
+  status text not null default 'pendiente'
+    check (status in ('pendiente', 'devuelto')),
+  created_at timestamptz not null default now(),
+  refunded_at timestamptz,
+  refunded_by uuid references auth.users (id)
+);
+
 alter table public.transfer_receipts
   add column if not exists exchange_rate numeric;
 
@@ -312,8 +329,27 @@ grant select (
   order_id,
   status,
   rejection_reason,
-  created_at
+  created_at,
+  exchange_rate
 ) on table public.transfer_receipts to authenticated;
+
+alter table public.transfer_refund_requests enable row level security;
+revoke all on table public.transfer_refund_requests from public, anon, authenticated;
+grant select (
+  id,
+  order_id,
+  amount_cup,
+  status,
+  created_at,
+  refunded_at
+) on table public.transfer_refund_requests to authenticated;
+
+drop policy if exists transfer_refund_requests_select_own on public.transfer_refund_requests;
+create policy transfer_refund_requests_select_own
+  on public.transfer_refund_requests
+  for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists transfer_receipts_select_own on public.transfer_receipts;
 create policy transfer_receipts_select_own
@@ -486,6 +522,17 @@ begin
     raise exception 'Sign-in required' using errcode = '42501';
   end if;
 
+  perform 1
+  from public.customer_orders as orders
+  where orders.id = p_order_id
+    and orders.user_id = customer_id
+    and orders.status = 'Pendiente de aprobación'
+  for update;
+
+  if not found then
+    raise exception 'This order does not allow a transfer resubmission' using errcode = '42501';
+  end if;
+
   if not exists (
     select 1
     from public.customer_orders as orders
@@ -504,6 +551,11 @@ begin
         where latest.order_id = p_order_id
           and latest.user_id = customer_id
       )
+  ) or exists (
+    select 1
+    from public.transfer_refund_requests as refunds
+    where refunds.order_id = p_order_id
+      and refunds.user_id = customer_id
   ) then
     raise exception 'This order does not allow a transfer resubmission' using errcode = '42501';
   end if;
@@ -551,6 +603,126 @@ $$;
 
 revoke all on function public.customer_resubmit_transfer_receipt(uuid, text) from public, anon, authenticated;
 grant execute on function public.customer_resubmit_transfer_receipt(uuid, text) to authenticated;
+
+create or replace function public.customer_request_transfer_refund(
+  p_order_id uuid,
+  p_card_number text,
+  p_phone_number text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  customer_id uuid := auth.uid();
+  receipt_id uuid;
+  refund_id uuid;
+  order_prices numeric[];
+  order_quantities integer[];
+  receipt_exchange_rate numeric;
+  refund_amount_cup numeric;
+  normalized_card text;
+  normalized_phone text;
+begin
+  if customer_id is null then
+    raise exception 'Sign-in required' using errcode = '42501';
+  end if;
+
+  normalized_card := regexp_replace(coalesce(p_card_number, ''), '[^0-9]', '', 'g');
+  if length(normalized_card) <> 16 then
+    raise exception 'Refund card must contain 16 digits' using errcode = '22023';
+  end if;
+
+  normalized_phone := regexp_replace(coalesce(p_phone_number, ''), '[^0-9]', '', 'g');
+  if length(normalized_phone) = 10 and left(normalized_phone, 2) = '53' then
+    normalized_phone := right(normalized_phone, 8);
+  end if;
+  if length(normalized_phone) <> 8 then
+    raise exception 'Refund phone must be a Cuban number' using errcode = '22023';
+  end if;
+  normalized_phone := '+53' || normalized_phone;
+
+  select orders.prices, orders.quantities, receipts.exchange_rate, receipts.id
+  into order_prices, order_quantities, receipt_exchange_rate, receipt_id
+  from public.customer_orders as orders
+  join public.transfer_receipts as receipts on receipts.order_id = orders.id
+  where orders.id = p_order_id
+    and orders.user_id = customer_id
+    and orders.status = 'Pendiente de aprobación'
+    and receipts.user_id = customer_id
+    and receipts.status = 'rechazado'
+    and receipts.created_at = (
+      select max(latest.created_at)
+      from public.transfer_receipts as latest
+      where latest.order_id = p_order_id
+        and latest.user_id = customer_id
+    )
+  order by receipts.created_at desc
+  limit 1
+  for update of orders, receipts;
+
+  if not found then
+    raise exception 'This order does not allow a refund request' using errcode = '42501';
+  end if;
+
+  if receipt_exchange_rate is null then
+    select settings.exchange_rate
+    into receipt_exchange_rate
+    from public.payment_settings as settings
+    where settings.id = true;
+  end if;
+
+  if exists (
+    select 1
+    from public.transfer_refund_requests as refunds
+    where refunds.order_id = p_order_id
+      and refunds.user_id = customer_id
+  ) then
+    raise exception 'A refund has already been requested for this order' using errcode = '23505';
+  end if;
+
+  if order_prices is null
+    or order_quantities is null
+    or cardinality(order_prices) = 0
+    or cardinality(order_prices) <> cardinality(order_quantities)
+    or receipt_exchange_rate is null
+  then
+    raise exception 'Refund amount cannot be calculated for this order' using errcode = '22023';
+  end if;
+
+  select sum(round(round(order_prices[product_idx] * order_quantities[product_idx] * 100) * receipt_exchange_rate)) / 100
+  into refund_amount_cup
+  from generate_subscripts(order_prices, 1) as product_rows(product_idx);
+
+  if refund_amount_cup is null or refund_amount_cup <= 0 then
+    raise exception 'Refund amount must be greater than zero' using errcode = '22023';
+  end if;
+
+  insert into public.transfer_refund_requests (
+    receipt_id,
+    order_id,
+    user_id,
+    destination_card,
+    destination_phone,
+    amount_cup
+  )
+  values (
+    receipt_id,
+    p_order_id,
+    customer_id,
+    normalized_card,
+    normalized_phone,
+    refund_amount_cup
+  )
+  returning id into refund_id;
+
+  return refund_id;
+end;
+$$;
+
+revoke all on function public.customer_request_transfer_refund(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.customer_request_transfer_refund(uuid, text, text) to authenticated;
 
 drop function if exists public.get_admin_transfer_receipts();
 create function public.get_admin_transfer_receipts()
@@ -609,6 +781,113 @@ $$;
 
 revoke all on function public.get_admin_transfer_receipts() from public, anon, authenticated;
 grant execute on function public.get_admin_transfer_receipts() to authenticated;
+
+create index if not exists transfer_refund_requests_pending_idx
+  on public.transfer_refund_requests (created_at desc)
+  where status = 'pendiente';
+
+create or replace function public.get_admin_transfer_refunds()
+returns table (
+  refund_id uuid,
+  receipt_id uuid,
+  order_id uuid,
+  tracking text,
+  customer_name text,
+  customer_phone text,
+  locality text,
+  pickup_point text,
+  destination_card text,
+  destination_phone text,
+  amount_cup numeric,
+  storage_path text,
+  requested_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  return query
+  select
+    refunds.id,
+    refunds.receipt_id,
+    orders.id,
+    orders.tracking,
+    coalesce(users.raw_user_meta_data ->> 'full_name', users.email, 'Cliente'),
+    coalesce(users.raw_user_meta_data ->> 'contact_phone', users.phone, ''),
+    orders.locality,
+    orders.pickup_point,
+    refunds.destination_card,
+    refunds.destination_phone,
+    refunds.amount_cup,
+    receipts.storage_path,
+    refunds.created_at
+  from public.transfer_refund_requests as refunds
+  join public.customer_orders as orders on orders.id = refunds.order_id
+  join public.transfer_receipts as receipts on receipts.id = refunds.receipt_id
+  join auth.users as users on users.id = refunds.user_id
+  where refunds.status = 'pendiente'
+  order by refunds.created_at asc;
+end;
+$$;
+
+revoke all on function public.get_admin_transfer_refunds() from public, anon, authenticated;
+grant execute on function public.get_admin_transfer_refunds() to authenticated;
+
+create or replace function public.admin_mark_transfer_refunded(
+  p_refund_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  related_order_id uuid;
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  update public.transfer_refund_requests as refunds
+  set
+    status = 'devuelto',
+    refunded_at = now(),
+    refunded_by = auth.uid()
+  where refunds.id = p_refund_id
+    and refunds.status = 'pendiente'
+  returning refunds.order_id into related_order_id;
+
+  if related_order_id is null then
+    raise exception 'Pending refund request not found' using errcode = 'P0002';
+  end if;
+
+  update public.customer_orders as orders
+  set status = 'Devuelto'
+  where orders.id = related_order_id
+    and orders.status = 'Pendiente de aprobación';
+
+  if not found then
+    raise exception 'Order is not awaiting a refund' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+revoke all on function public.admin_mark_transfer_refunded(uuid) from public, anon, authenticated;
+grant execute on function public.admin_mark_transfer_refunded(uuid) to authenticated;
 
 create or replace function public.admin_review_transfer_receipt(
   p_receipt_id uuid,
@@ -726,7 +1005,7 @@ begin
     orders.delivery_date
   from public.customer_orders as orders
   join auth.users as users on users.id = orders.user_id
-  where orders.status <> 'Pendiente de aprobación'
+  where orders.status not in ('Pendiente de aprobación', 'Devuelto')
   order by orders.created_at desc;
 end;
 $$;

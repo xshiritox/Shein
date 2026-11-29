@@ -33,6 +33,7 @@ type PackageStatus =
   | 'En traslado'
   | 'Disponible para recoger'
   | 'Entregado'
+  | 'Devuelto'
 
 type PackageItem = {
   id: string
@@ -117,6 +118,20 @@ type CustomerTransferReceipt = {
   status: 'pendiente' | 'aprobado' | 'rechazado'
   rejectionReason: string | null
   createdAt: string
+  exchangeRate: number | null
+}
+
+type CustomerTransferRefund = {
+  id: string
+  status: 'pendiente' | 'devuelto'
+  amountCents: number
+  createdAt: string
+  refundedAt: string | null
+}
+
+type CustomerRefundForm = {
+  cardNumber: string
+  phoneNumber: string
 }
 
 type AdminTransferReceipt = {
@@ -136,6 +151,23 @@ type AdminTransferReceipt = {
   submittedAt: string
 }
 
+type AdminTransferRefund = {
+  id: string
+  receiptId: string
+  orderId: string
+  tracking: string
+  customer: string
+  customerPhone: string
+  locality: string
+  pickupPoint: string
+  destinationCard: string
+  destinationPhone: string
+  amountCents: number
+  imageUrl: string
+  storagePath: string
+  requestedAt: string
+}
+
 type CustomerOrder = {
   id: string
   tracking: string
@@ -147,6 +179,7 @@ type CustomerOrder = {
   deliveryDate: string | null
   pickupCode?: string
   transferReceipt?: CustomerTransferReceipt
+  transferRefund?: CustomerTransferRefund
 }
 
 const adminAuthEmail = 'admin@accounts.cupack.invalid'
@@ -384,6 +417,14 @@ function mapAdminCustomer(value: unknown): AdminCustomer {
   }
 }
 
+function calculateTransferAmountCents(products: CustomerOrderProduct[], exchangeRate: number | null) {
+  if (exchangeRate === null || products.some((product) => product.price === null)) return null
+  return products.reduce(
+    (total, product) => total + Math.round(Math.round((product.price ?? 0) * product.quantity * 100) * exchangeRate),
+    0,
+  )
+}
+
 function mapAdminTransferReceipt(value: unknown, fallbackExchangeRate: number | null): Omit<AdminTransferReceipt, 'imageUrl'> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Supabase devolvió un comprobante con formato no válido.')
@@ -411,12 +452,6 @@ function mapAdminTransferReceipt(value: unknown, fallbackExchangeRate: number | 
   const products = mapOrderProducts(row.links, row.prices, null, row.quantities)
   const exchangeRate = savedExchangeRate ?? fallbackExchangeRate
   const exchangeRateSource = savedExchangeRate !== null ? 'saved' : exchangeRate !== null ? 'current' : 'unavailable'
-  const expectedTransferCents = exchangeRate === null || products.some((product) => product.price === null)
-    ? null
-    : products.reduce(
-      (total, product) => total + Math.round(Math.round((product.price ?? 0) * product.quantity * 100) * exchangeRate),
-      0,
-    )
 
   return {
     id: row.receipt_id,
@@ -429,9 +464,52 @@ function mapAdminTransferReceipt(value: unknown, fallbackExchangeRate: number | 
     products,
     exchangeRate,
     exchangeRateSource,
-    expectedTransferCents,
+    expectedTransferCents: calculateTransferAmountCents(products, exchangeRate),
     storagePath: row.storage_path,
     submittedAt: row.submitted_at,
+  }
+}
+
+function mapAdminTransferRefund(value: unknown): Omit<AdminTransferRefund, 'imageUrl'> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Supabase devolvió una solicitud de devolución con formato no válido.')
+  }
+  const row = value as Record<string, unknown>
+  const amountCents = Math.round(Number(row.amount_cup) * 100)
+  if (
+    typeof row.refund_id !== 'string'
+    || typeof row.receipt_id !== 'string'
+    || typeof row.order_id !== 'string'
+    || typeof row.tracking !== 'string'
+    || typeof row.customer_name !== 'string'
+    || typeof row.customer_phone !== 'string'
+    || typeof row.locality !== 'string'
+    || typeof row.pickup_point !== 'string'
+    || typeof row.destination_card !== 'string'
+    || typeof row.destination_phone !== 'string'
+    || typeof row.storage_path !== 'string'
+    || typeof row.requested_at !== 'string'
+    || Number.isNaN(new Date(row.requested_at).getTime())
+    || !Number.isSafeInteger(amountCents)
+    || amountCents <= 0
+  ) {
+    throw new Error('Supabase devolvió una solicitud de devolución con datos no válidos.')
+  }
+
+  return {
+    id: row.refund_id,
+    receiptId: row.receipt_id,
+    orderId: row.order_id,
+    tracking: row.tracking,
+    customer: row.customer_name,
+    customerPhone: row.customer_phone,
+    locality: row.locality,
+    pickupPoint: row.pickup_point,
+    destinationCard: row.destination_card,
+    destinationPhone: row.destination_phone,
+    amountCents,
+    storagePath: row.storage_path,
+    requestedAt: row.requested_at,
   }
 }
 
@@ -507,6 +585,11 @@ function App() {
   const [adminTransfersError, setAdminTransfersError] = useState('')
   const [adminTransfersRefresh, setAdminTransfersRefresh] = useState(0)
   const [transferReviewBusyId, setTransferReviewBusyId] = useState<string | null>(null)
+  const [adminRefunds, setAdminRefunds] = useState<AdminTransferRefund[]>([])
+  const [adminRefundsLoading, setAdminRefundsLoading] = useState(false)
+  const [adminRefundsError, setAdminRefundsError] = useState('')
+  const [adminRefundsRefresh, setAdminRefundsRefresh] = useState(0)
+  const [refundReviewBusyId, setRefundReviewBusyId] = useState<string | null>(null)
   const [statusSaving, setStatusSaving] = useState(false)
   const [paymentSettingsForm, setPaymentSettingsForm] = useState<PaymentSettingsForm>({
     cardNumber: '',
@@ -679,6 +762,36 @@ function App() {
     return () => { active = false }
   }, [showAdmin, adminTransfersRefresh])
 
+  useEffect(() => {
+    if (!showAdmin) return
+    let active = true
+    async function loadAdminRefunds() {
+      setAdminRefundsLoading(true)
+      setAdminRefundsError('')
+      try {
+        const { data, error } = await supabase.rpc('get_admin_transfer_refunds')
+        if (error) throw error
+        if (!Array.isArray(data)) throw new Error('Supabase devolvió una lista de devoluciones no válida.')
+        const refunds = await Promise.all(data.map(async (row) => {
+          const refund = mapAdminTransferRefund(row)
+          const { data: signedImage, error: signedImageError } = await supabase.storage
+            .from('transfer-receipts')
+            .createSignedUrl(refund.storagePath, 3600)
+          if (signedImageError) throw signedImageError
+          return { ...refund, imageUrl: signedImage.signedUrl }
+        }))
+        if (active) setAdminRefunds(refunds)
+      } catch (cause: unknown) {
+        if (active) setAdminRefundsError(getAdminAuthError(cause) || 'No se pudieron cargar las solicitudes de devolución.')
+      } finally {
+        if (active) setAdminRefundsLoading(false)
+      }
+    }
+
+    void loadAdminRefunds()
+    return () => { active = false }
+  }, [showAdmin, adminRefundsRefresh])
+
   const notify = (message: string) => {
     setToast(message)
     window.setTimeout(() => setToast(''), 2600)
@@ -709,6 +822,24 @@ function App() {
       setAdminTransfersError(getAdminAuthError(cause) || 'No se pudo revisar el comprobante.')
     } finally {
       setTransferReviewBusyId(null)
+    }
+  }
+
+  const markTransferRefundComplete = async (refund: AdminTransferRefund) => {
+    setRefundReviewBusyId(refund.id)
+    setAdminRefundsError('')
+    try {
+      const { error } = await supabase.rpc('admin_mark_transfer_refunded', {
+        p_refund_id: refund.id,
+      })
+      if (error) throw error
+      setAdminRefundsRefresh((current) => current + 1)
+      setAdminOrdersRefresh((current) => current + 1)
+      notify(`Reintegro completo de ${formatCupAmount(refund.amountCents)} registrado.`)
+    } catch (cause: unknown) {
+      setAdminRefundsError(getAdminAuthError(cause) || 'No se pudo registrar la devolución.')
+    } finally {
+      setRefundReviewBusyId(null)
     }
   }
 
@@ -985,6 +1116,7 @@ function App() {
           {[
             ['Paquetes', Package],
             ['Transferencias', CreditCard],
+            ['Devoluciones', CreditCard],
             ['Puntos de recogida', MapPin],
             ['Clientes', Users],
             ['Configuración', Settings],
@@ -993,13 +1125,20 @@ function App() {
               key={String(label)}
               className={activeNav === label ? 'nav-item active' : 'nav-item'}
               onClick={() => setActiveNav(String(label))}
-              aria-label={label === 'Transferencias' ? `Transferencias, ${adminTransfers.length} pendientes` : String(label)}
+              aria-label={label === 'Transferencias'
+                ? `Transferencias, ${adminTransfers.length} pendientes`
+                : label === 'Devoluciones'
+                  ? `Devoluciones, ${adminRefunds.length} pendientes`
+                  : String(label)}
               title={String(label)}
             >
               <Icon size={18} />
               <span>{String(label)}</span>
               {label === 'Transferencias' && adminTransfers.length > 0 && (
                 <span className="nav-count">{adminTransfers.length > 9 ? '9+' : adminTransfers.length}</span>
+              )}
+              {label === 'Devoluciones' && adminRefunds.length > 0 && (
+                <span className="nav-count">{adminRefunds.length > 9 ? '9+' : adminRefunds.length}</span>
               )}
             </button>
           ))}
@@ -1336,6 +1475,62 @@ function App() {
           </div>
         )}
 
+        {activeNav === 'Devoluciones' && (
+          <div className="content">
+            <section className="customers-toolbar">
+              <div>
+                <span className="section-kicker">REINTEGROS PENDIENTES</span>
+                <h2>Devoluciones solicitadas</h2>
+                <p>Transfiere el importe completo fuera de la app y luego registra el reintegro.</p>
+              </div>
+              <div className="customer-actions">
+                <span>{adminRefunds.length} pendientes</span>
+                <button className="primary-button" onClick={() => setAdminRefundsRefresh((current) => current + 1)} disabled={adminRefundsLoading}>
+                  {adminRefundsLoading ? 'Actualizando…' : 'Actualizar devoluciones'}
+                </button>
+              </div>
+            </section>
+            {adminRefundsError && <div className="form-error" role="alert">{adminRefundsError}</div>}
+            {adminRefundsLoading && <div className="empty-state">Cargando solicitudes de devolución…</div>}
+            {!adminRefundsLoading && !adminRefundsError && adminRefunds.length === 0 && (
+              <div className="empty-state">No hay solicitudes de devolución pendientes.</div>
+            )}
+            <section className="transfer-receipts-grid" aria-label="Devoluciones pendientes">
+              {adminRefunds.map((refund) => (
+                <article className="transfer-receipt-card" key={refund.id}>
+                  <a className="transfer-receipt-image" href={refund.imageUrl} target="_blank" rel="noreferrer">
+                    <img src={refund.imageUrl} alt={`Comprobante rechazado del pedido ${refund.tracking}`} />
+                  </a>
+                  <div className="transfer-receipt-details">
+                    <div className="transfer-receipt-heading">
+                      <div><span className="eyebrow">PEDIDO</span><h3>{refund.tracking}</h3></div>
+                      <strong>{formatCupAmount(refund.amountCents)}</strong>
+                    </div>
+                    <div className="transfer-customer-details">
+                      <div><span>Cliente</span><strong>{refund.customer}</strong></div>
+                      <div><span>Teléfono de contacto</span><strong>{refund.customerPhone}</strong></div>
+                      <div><span>Tarjeta para devolver</span><strong>{refund.destinationCard.replace(/(\d{4})(?=\d)/g, '$1 ')}</strong></div>
+                      <div><span>Móvil para confirmar</span><strong>{refund.destinationPhone}</strong></div>
+                      <div><span>Recogida</span><strong>{refund.locality} · {refund.pickupPoint}</strong></div>
+                      <div><span>Solicitada</span><strong>{new Date(refund.requestedAt).toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' })}</strong></div>
+                    </div>
+                    <p className="refund-manual-note">Devuelve el importe completo indicado a la tarjeta del cliente. Después de realizar la transferencia, marca la devolución como realizada.</p>
+                    <div className="transfer-review-actions">
+                      <button
+                        className="primary-button"
+                        onClick={() => void markTransferRefundComplete(refund)}
+                        disabled={refundReviewBusyId !== null}
+                      >
+                        {refundReviewBusyId === refund.id ? 'Registrando…' : 'Marcar devolución realizada'}
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </section>
+          </div>
+        )}
+
         {activeNav === 'Clientes' && (
           <div className="content">
             <section className="customers-toolbar">
@@ -1578,6 +1773,11 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
   const [resubmissionErrors, setResubmissionErrors] = useState<Record<string, string>>({})
   const [resubmissionBusyId, setResubmissionBusyId] = useState<string | null>(null)
   const [resubmissionMessage, setResubmissionMessage] = useState('')
+  const [rejectedReceiptActions, setRejectedReceiptActions] = useState<Record<string, 'receipt' | 'refund' | undefined>>({})
+  const [refundRequestForms, setRefundRequestForms] = useState<Record<string, CustomerRefundForm>>({})
+  const [refundRequestErrors, setRefundRequestErrors] = useState<Record<string, string>>({})
+  const [refundRequestBusyId, setRefundRequestBusyId] = useState<string | null>(null)
+  const [refundRequestMessage, setRefundRequestMessage] = useState('')
   const [exchangeRate, setExchangeRate] = useState<number | null>(null)
   const [exchangeRateError, setExchangeRateError] = useState('')
   const [exchangeRateLoading, setExchangeRateLoading] = useState(true)
@@ -1593,10 +1793,11 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
           if (queryError) throw queryError
 
           const receiptsByOrder = new Map<string, CustomerTransferReceipt>()
+          const refundsByOrder = new Map<string, CustomerTransferRefund>()
           if (data?.length) {
             const { data: receiptRows, error: receiptError } = await supabase
               .from('transfer_receipts')
-              .select('id, order_id, status, rejection_reason, created_at')
+              .select('id, order_id, status, rejection_reason, created_at, exchange_rate')
               .in('order_id', data.map((row) => row.id))
               .order('created_at', { ascending: false })
             if (receiptError) throw receiptError
@@ -1610,8 +1811,28 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                   status: receipt.status,
                   rejectionReason: receipt.rejection_reason,
                   createdAt: receipt.created_at,
+                  exchangeRate: receipt.exchange_rate === null ? null : Number(receipt.exchange_rate),
                 })
               }
+            }
+
+            const { data: refundRows, error: refundError } = await supabase
+              .from('transfer_refund_requests')
+              .select('id, order_id, amount_cup, status, created_at, refunded_at')
+              .in('order_id', data.map((row) => row.id))
+            if (refundError) throw refundError
+            for (const refund of refundRows || []) {
+              const amountCents = Math.round(Number(refund.amount_cup) * 100)
+              if (!['pendiente', 'devuelto'].includes(refund.status) || !Number.isSafeInteger(amountCents) || amountCents <= 0) {
+                throw new Error('Supabase devolvió los datos de una devolución no válidos.')
+              }
+              refundsByOrder.set(refund.order_id, {
+                id: refund.id,
+                status: refund.status,
+                amountCents,
+                createdAt: refund.created_at,
+                refundedAt: refund.refunded_at,
+              })
             }
           }
 
@@ -1632,6 +1853,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
               createdAt: row.created_at,
               deliveryDate: row.delivery_date,
               ...(receiptsByOrder.get(row.id) ? { transferReceipt: receiptsByOrder.get(row.id) } : {}),
+              ...(refundsByOrder.get(row.id) ? { transferRefund: refundsByOrder.get(row.id) } : {}),
               ...(pickupCode ? { pickupCode } : {}),
             }
           }))
@@ -1673,6 +1895,42 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
       }))
     } finally {
       setResubmissionBusyId(null)
+    }
+  }
+
+  const requestTransferRefund = async (order: CustomerOrder) => {
+    const form = refundRequestForms[order.id]
+    const cardNumber = form?.cardNumber.replace(/\D/g, '') ?? ''
+    let phoneDigits = form?.phoneNumber.replace(/\D/g, '') ?? ''
+    if (phoneDigits.length === 10 && phoneDigits.startsWith('53')) phoneDigits = phoneDigits.slice(2)
+    if (!/^\d{16}$/.test(cardNumber)) {
+      setRefundRequestErrors((current) => ({ ...current, [order.id]: 'Introduce los 16 dígitos de la tarjeta donde recibirás la devolución.' }))
+      return
+    }
+    if (!/^\d{8}$/.test(phoneDigits)) {
+      setRefundRequestErrors((current) => ({ ...current, [order.id]: 'Introduce un teléfono cubano válido de 8 dígitos.' }))
+      return
+    }
+
+    setRefundRequestBusyId(order.id)
+    setRefundRequestErrors((current) => ({ ...current, [order.id]: '' }))
+    setRefundRequestMessage('')
+    try {
+      const { error: requestError } = await supabase.rpc('customer_request_transfer_refund', {
+        p_order_id: order.id,
+        p_card_number: cardNumber,
+        p_phone_number: `+53${phoneDigits}`,
+      })
+      if (requestError) throw requestError
+      setRefundRequestMessage(`La devolución completa del pedido ${order.tracking} fue solicitada y está pendiente de gestión.`)
+      setProfileRefresh((current) => current + 1)
+    } catch (cause: unknown) {
+      setRefundRequestErrors((current) => ({
+        ...current,
+        [order.id]: getCustomerOrderError(cause) || 'No se pudo enviar la solicitud de devolución.',
+      }))
+    } finally {
+      setRefundRequestBusyId(null)
     }
   }
 
@@ -1733,6 +1991,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
           {loading && <div className="profile-message">Cargando tus pedidos…</div>}
           {error && <div className="profile-message profile-error" role="alert">{error}</div>}
           {resubmissionMessage && <div className="profile-message" role="status">{resubmissionMessage}</div>}
+          {refundRequestMessage && <div className="profile-message" role="status">{refundRequestMessage}</div>}
           {!loading && !error && profile?.orders.length === 0 && (
             <div className="no-orders"><Package size={26} /><h3>Aún no tienes pedidos</h3><p>Cuando realices un pedido, aquí podrás consultar sus enlaces, destino y estado.</p><button className="hero-primary" onClick={onBack}>Volver e iniciar un pedido <ArrowRight size={16} /></button></div>
           )}
@@ -1766,6 +2025,9 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                 0,
               )
             const orderFinalUsdCents = orderUsdCents + orderServiceUsdCents
+            const refundAmountCents = order.transferReceipt
+              ? calculateTransferAmountCents(order.products, order.transferReceipt.exchangeRate ?? exchangeRate)
+              : null
             const currencyValue = (usdCents: number, cupCents: number | null) => (
               hasAllPrices && cupCents !== null
                 ? `${formatPrice(usdCents)} USD = ${formatCupAmount(cupCents)}`
@@ -1788,37 +2050,105 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                     Tu captura está pendiente de aprobación. El pedido pasará a Pendiente de compra cuando un administrador la apruebe.
                   </div>
                 )}
-                {order.transferReceipt?.status === 'rechazado' && (
+                {order.transferRefund?.status === 'pendiente' && (
+                  <div className="transfer-refund-status" role="status">
+                    <strong>Devolución solicitada</strong>
+                    <span>Importe completo: {formatCupAmount(order.transferRefund.amountCents)}. Está pendiente de que administración realice el reintegro.</span>
+                  </div>
+                )}
+                {order.transferRefund?.status === 'devuelto' && (
+                  <div className="transfer-refund-status completed" role="status">
+                    <strong>Devolución realizada</strong>
+                    <span>Se registró el reintegro completo de {formatCupAmount(order.transferRefund.amountCents)}.</span>
+                  </div>
+                )}
+                {order.transferReceipt?.status === 'rechazado' && !order.transferRefund && (
                   <div className="transfer-resubmit">
                     <div className="transfer-customer-status rejected" role="status">
-                      {order.transferReceipt.rejectionReason || 'El comprobante fue rechazado.'} Puedes enviar una captura nueva.
+                      {order.transferReceipt.rejectionReason || 'El comprobante fue rechazado.'} Elige si quieres enviar otra captura o solicitar la devolución completa.
                     </div>
-                    <label className="receipt-file-label" htmlFor={`receipt-resubmit-${order.id}`}>
-                      Captura nueva (JPG, PNG o WebP; máximo 10 MB)
-                      <input
-                        id={`receipt-resubmit-${order.id}`}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={(event) => {
-                          const file = event.target.files?.[0]
-                          if (!file) return
-                          try {
-                            validateTransferImage(file)
-                            setResubmissionFiles((current) => ({ ...current, [order.id]: file }))
-                            setResubmissionErrors((current) => ({ ...current, [order.id]: '' }))
-                          } catch (cause: unknown) {
-                            setResubmissionFiles((current) => ({ ...current, [order.id]: undefined }))
-                            setResubmissionErrors((current) => ({ ...current, [order.id]: getErrorMessage(cause) || 'La imagen no es válida.' }))
-                            event.currentTarget.value = ''
-                          }
-                        }}
-                      />
-                    </label>
-                    {resubmissionFiles[order.id] && <span className="receipt-file-name">{resubmissionFiles[order.id]?.name}</span>}
-                    {resubmissionErrors[order.id] && <div className="form-error" role="alert">{resubmissionErrors[order.id]}</div>}
-                    <button className="primary-button" type="button" onClick={() => void resubmitTransferReceipt(order)} disabled={resubmissionBusyId !== null}>
-                      {resubmissionBusyId === order.id ? 'Enviando…' : 'Enviar nuevo comprobante'}
-                    </button>
+                    <div className="refund-choice-actions">
+                      <button type="button" className="secondary-button" onClick={() => setRejectedReceiptActions((current) => ({ ...current, [order.id]: 'receipt' }))}>
+                        Enviar otra captura
+                      </button>
+                      <button type="button" className="primary-button" onClick={() => setRejectedReceiptActions((current) => ({ ...current, [order.id]: 'refund' }))}>
+                        Solicitar devolución
+                      </button>
+                    </div>
+                    {rejectedReceiptActions[order.id] === 'receipt' && (
+                      <div className="refund-choice-form">
+                        <label className="receipt-file-label" htmlFor={`receipt-resubmit-${order.id}`}>
+                          Captura nueva (JPG, PNG o WebP; máximo 10 MB)
+                          <input
+                            id={`receipt-resubmit-${order.id}`}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={(event) => {
+                              const file = event.target.files?.[0]
+                              if (!file) return
+                              try {
+                                validateTransferImage(file)
+                                setResubmissionFiles((current) => ({ ...current, [order.id]: file }))
+                                setResubmissionErrors((current) => ({ ...current, [order.id]: '' }))
+                              } catch (cause: unknown) {
+                                setResubmissionFiles((current) => ({ ...current, [order.id]: undefined }))
+                                setResubmissionErrors((current) => ({ ...current, [order.id]: getErrorMessage(cause) || 'La imagen no es válida.' }))
+                                event.currentTarget.value = ''
+                              }
+                            }}
+                          />
+                        </label>
+                        {resubmissionFiles[order.id] && <span className="receipt-file-name">{resubmissionFiles[order.id]?.name}</span>}
+                        {resubmissionErrors[order.id] && <div className="form-error" role="alert">{resubmissionErrors[order.id]}</div>}
+                        <button className="primary-button" type="button" onClick={() => void resubmitTransferReceipt(order)} disabled={resubmissionBusyId !== null}>
+                          {resubmissionBusyId === order.id ? 'Enviando…' : 'Enviar nuevo comprobante'}
+                        </button>
+                      </div>
+                    )}
+                    {rejectedReceiptActions[order.id] === 'refund' && (
+                      <div className="refund-choice-form">
+                        <p className="verify-copy">
+                          Solicita la devolución completa a la tarjeta indicada. Importe calculado: {refundAmountCents === null ? 'lo confirmará administración' : formatCupAmount(refundAmountCents)}.
+                        </p>
+                        <label>
+                          Número de tarjeta para recibir la devolución
+                          <input
+                            inputMode="numeric"
+                            autoComplete="off"
+                            maxLength={19}
+                            value={refundRequestForms[order.id]?.cardNumber ?? ''}
+                            onChange={(event) => setRefundRequestForms((current) => ({
+                              ...current,
+                              [order.id]: { ...current[order.id], cardNumber: event.target.value.replace(/\D/g, '').slice(0, 16), phoneNumber: current[order.id]?.phoneNumber ?? '' },
+                            }))}
+                            placeholder="16 dígitos"
+                          />
+                        </label>
+                        <label>
+                          Teléfono cubano para confirmar
+                          <input
+                            type="tel"
+                            inputMode="tel"
+                            autoComplete="tel"
+                            maxLength={13}
+                            value={refundRequestForms[order.id]?.phoneNumber ?? ''}
+                            onChange={(event) => setRefundRequestForms((current) => ({
+                              ...current,
+                              [order.id]: { ...current[order.id], phoneNumber: event.target.value, cardNumber: current[order.id]?.cardNumber ?? '' },
+                            }))}
+                            placeholder="+53 50000000"
+                          />
+                        </label>
+                        {refundRequestErrors[order.id] && <div className="form-error" role="alert">{refundRequestErrors[order.id]}</div>}
+                        <p className="refund-manual-note">La devolución se realizará manualmente por administración. La solicitud quedará pendiente hasta registrar el reintegro total.</p>
+                        <div className="refund-choice-actions">
+                          <button type="button" className="secondary-button" onClick={() => setRejectedReceiptActions((current) => ({ ...current, [order.id]: undefined }))}>Cancelar</button>
+                          <button className="primary-button" type="button" onClick={() => void requestTransferRefund(order)} disabled={refundRequestBusyId !== null}>
+                            {refundRequestBusyId === order.id ? 'Enviando…' : 'Confirmar devolución completa'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
                 {exchangeRate !== null && (
@@ -2386,7 +2716,7 @@ function HomePage({
 }
 
 function StatusBadge({ status }: { status: PackageStatus }) {
-  const type = status === 'Pendiente de aprobación' ? 'pending-approval' : status === 'Entregado' ? 'delivered' : status === 'Disponible para recoger' ? 'available' : status === 'En tránsito' || status === 'En traslado' ? 'transit' : 'pending'
+  const type = status === 'Pendiente de aprobación' ? 'pending-approval' : status === 'Devuelto' ? 'refunded' : status === 'Entregado' ? 'delivered' : status === 'Disponible para recoger' ? 'available' : status === 'En tránsito' || status === 'En traslado' ? 'transit' : 'pending'
   return <span className={`status-badge ${type}`}><i />{status}</span>
 }
 

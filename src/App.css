@@ -153,6 +153,16 @@ tbody tr:hover { background: #fafcfc; }
 .transfer-customer-status { margin-top: 16px; border-radius: 8px; background: #f1ebfb; padding: 12px 14px; color: #5b359e; font-size: 12px; line-height: 1.5; }
 .transfer-customer-status.rejected { margin-top: 0; background: #fff1ef; color: #a6403b; }
 .transfer-resubmit { display: grid; gap: 10px; margin-top: 16px; }
+.refund-choice-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.refund-choice-form { display: grid; gap: 10px; border: 1px solid #e8e2ef; border-radius: 9px; background: #fcfbfe; padding: 14px; }
+.refund-choice-form > label { display: grid; gap: 6px; color: #594f64; font-size: 12px; font-weight: 700; }
+.refund-choice-form input { width: 100%; height: 40px; border: 1px solid #e4ddec; border-radius: 8px; padding: 0 10px; color: #211a2b; background: #fff; }
+.refund-choice-form input:focus { border-color: #8552e8; box-shadow: 0 0 0 3px #8552e81c; outline: 0; }
+.refund-choice-form .verify-copy, .refund-manual-note { margin: 0; color: #6f667a; font-size: 12px; line-height: 1.5; }
+.refund-manual-note { border-radius: 7px; background: #f2edfb; padding: 10px 12px; }
+.transfer-refund-status { display: grid; gap: 5px; margin-top: 16px; border-radius: 8px; background: #fff5dd; padding: 12px 14px; color: #795b1e; font-size: 12px; line-height: 1.5; }
+.transfer-refund-status strong { font-size: 13px; }
+.transfer-refund-status.completed { background: #eaf5ef; color: #347253; }
 .receipt-file-label { display: grid; gap: 7px; color: #594f64; font-size: 12px; font-weight: 700; }
 .receipt-file-label input { height: auto; min-height: 40px; padding: 8px; }
 .receipt-file-name { margin-top: 8px; color: #5b359e; font-size: 12px; overflow-wrap: anywhere; }
@@ -505,6 +515,8 @@ tbody tr:hover { background: #faf8fd; }
 .status-badge.pending i { background: #8e829e; }
 .status-badge.pending-approval { background: #fff5dd; color: #916b1f; }
 .status-badge.pending-approval i { background: #daa84a; }
+.status-badge.refunded { background: #eaf5ef; color: #347253; }
+.status-badge.refunded i { background: #65a88d; }
 .status-badge.transit { background: #ede6fb; color: #6944b2; }
 .status-badge.transit i { background: #8756df; }
 .status-badge.available { background: #7544dc; color: #fff; }
