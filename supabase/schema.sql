@@ -124,6 +124,7 @@ alter table public.customer_orders enable row level security;
 revoke all on table public.customer_orders from anon, authenticated;
 grant select (
   id,
+  user_id,
   tracking,
   links,
   prices,
@@ -327,6 +328,7 @@ revoke all on table public.transfer_receipts from public, anon, authenticated;
 grant select (
   id,
   order_id,
+  user_id,
   status,
   rejection_reason,
   created_at,
@@ -338,6 +340,7 @@ revoke all on table public.transfer_refund_requests from public, anon, authentic
 grant select (
   id,
   order_id,
+  user_id,
   amount_cup,
   status,
   created_at,
