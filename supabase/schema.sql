@@ -296,6 +296,54 @@ $$;
 revoke all on function public.get_admin_customer_orders() from public, anon, authenticated;
 grant execute on function public.get_admin_customer_orders() to authenticated;
 
+create or replace function public.get_admin_customers()
+returns table (
+  id uuid,
+  full_name text,
+  phone text,
+  created_at timestamptz,
+  order_count bigint
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  return query
+  select
+    users.id,
+    coalesce(nullif(btrim(users.raw_user_meta_data ->> 'full_name'), ''), 'Sin nombre'),
+    coalesce(
+      nullif(btrim(users.raw_user_meta_data ->> 'contact_phone'), ''),
+      nullif(btrim(users.phone), ''),
+      'Sin teléfono'
+    ),
+    users.created_at,
+    count(orders.id)::bigint
+  from auth.users as users
+  left join public.customer_orders as orders on orders.user_id = users.id
+  where not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = users.id
+  )
+  group by users.id
+  order by users.created_at desc;
+end;
+$$;
+
+revoke all on function public.get_admin_customers() from public, anon, authenticated;
+grant execute on function public.get_admin_customers() to authenticated;
+
 create or replace function public.admin_update_customer_order_status(
   order_id uuid,
   new_status text

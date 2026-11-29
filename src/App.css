@@ -29,7 +29,20 @@
 .top-actions { display: flex; align-items: center; gap: 16px; }
 .icon-button { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: #647184; }
 .icon-button:hover { background: #f1f4f6; }
-.notification-dot { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: #e96c63; right: 7px; top: 7px; border: 1px solid #fff; }
+.notification-wrap { position: relative; }
+.notification-button .notification-count { position: absolute; top: -3px; right: -4px; min-width: 17px; height: 17px; display: grid; place-items: center; border: 2px solid #fff; border-radius: 12px; background: #7544dc; color: #fff; padding: 0 3px; font-size: 9px; font-weight: 800; line-height: 1; }
+.notification-dropdown { position: absolute; z-index: 25; top: calc(100% + 10px); right: 0; width: min(340px, calc(100vw - 32px)); max-height: 380px; overflow-y: auto; border: 1px solid #e8e2ef; border-radius: 11px; background: #fff; box-shadow: 0 16px 38px #21133124; }
+.notification-heading { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 15px; border-bottom: 1px solid #eee9f3; background: #fff; color: #241b30; font-size: 12px; }
+.notification-heading > span { display: grid; min-width: 21px; height: 21px; place-items: center; border-radius: 12px; background: #f1ebfb; color: #7040cf; font-size: 10px; font-weight: 800; }
+.notification-list { display: grid; }
+.notification-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; border: 0; border-bottom: 1px solid #f0ecf4; background: #fff; color: #51475e; text-align: left; }
+.notification-item:hover { background: #f8f5fc; }
+.notification-item > span { min-width: 0; display: grid; gap: 4px; }
+.notification-item strong { color: #332342; font-size: 11px; }
+.notification-item small { color: #80768a; font-size: 10px; }
+.notification-item > small { flex: 0 0 auto; }
+.notification-empty { margin: 0; padding: 18px 15px; color: #756b80; font-size: 11px; line-height: 1.5; }
+.notification-error { color: #a44f47; }
 .divider { height: 24px; width: 1px; background: var(--line); }
 .top-admin { color: #7b8795; font-size: 13px; }
 .content { padding: 24px 34px 34px; }
@@ -106,6 +119,15 @@ tbody tr:hover { background: #fafcfc; }
 .placeholder { height: calc(100vh - 72px); display: grid; place-content: center; justify-items: center; color: #92a0ac; }
 .placeholder h2 { color: var(--navy); margin: 12px 0 4px; }
 .placeholder p { margin: 0; }
+.customers-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 18px; }
+.customers-toolbar h2 { margin: 5px 0 6px; color: #211a2b; font-size: 21px; }
+.customers-toolbar p { margin: 0; color: #706779; font-size: 12px; }
+.customer-actions { display: flex; align-items: center; gap: 12px; }
+.customer-actions > span { color: #756b80; font-size: 12px; white-space: nowrap; }
+.customers-card { overflow-x: auto; }
+.customers-table { min-width: 650px; }
+.customers-table td { height: 58px; }
+.customers-table td:last-child { color: #4b3370; font-weight: 700; }
 
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; background: rgba(20, 35, 48, .38); backdrop-filter: blur(2px); }
 .modal { width: 440px; border-radius: 12px; background: #fff; padding: 22px; box-shadow: 0 20px 60px rgba(20, 35, 48, .18); }
@@ -411,6 +433,8 @@ tbody tr:hover { background: #fafcfc; }
   table { min-width: 620px; }
   .detail-card { margin-top: 16px; }
   .points-grid { grid-template-columns: 1fr; }
+  .customers-toolbar { align-items: flex-start; flex-direction: column; }
+  .customer-actions { width: 100%; justify-content: space-between; }
   .modal { width: calc(100vw - 32px); }
 }
 
@@ -433,7 +457,6 @@ button, a, input, select { transition: color .18s ease, background-color .18s ea
 .top-actions { color: #5e5668; }
 .icon-button { color: #6d6279; }
 .icon-button:hover { background: #f0eafa; color: #6f3de0; }
-.notification-dot { background: #8a5cf6; }
 .content { background: #f7f5fb; }
 .search-wrap, .toolbar select, .status-section select { border-color: #e4ddec; background: #fff; color: #30283a; }
 .search-wrap:focus-within, .toolbar select:focus, .status-section select:focus { border-color: #8b5cf6; box-shadow: 0 0 0 3px #8b5cf61c; outline: 0; }

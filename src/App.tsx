@@ -100,6 +100,14 @@ type Customer = {
   createdAt: string
 }
 
+type AdminCustomer = {
+  id: string
+  fullName: string
+  phone: string
+  createdAt: string
+  orderCount: number
+}
+
 type CustomerOrder = {
   id: string
   tracking: string
@@ -282,6 +290,33 @@ function mapAdminOrder(value: unknown): PackageItem {
   }
 }
 
+function mapAdminCustomer(value: unknown): AdminCustomer {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Supabase devolvió una cuenta de cliente con formato no válido.')
+  }
+  const row = value as Record<string, unknown>
+  const orderCount = Number(row.order_count)
+  if (
+    typeof row.id !== 'string'
+    || typeof row.full_name !== 'string'
+    || typeof row.phone !== 'string'
+    || typeof row.created_at !== 'string'
+    || !Number.isInteger(orderCount)
+    || orderCount < 0
+    || Number.isNaN(new Date(row.created_at).getTime())
+  ) {
+    throw new Error('Supabase devolvió una cuenta de cliente con datos no válidos.')
+  }
+
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    phone: row.phone,
+    createdAt: row.created_at,
+    orderCount,
+  }
+}
+
 function calculatePriceBreakdown(price: number): PriceBreakdown {
   const baseCents = Math.round(price * 100)
   const finalCents = Math.round((baseCents * 13) / 10)
@@ -341,9 +376,14 @@ function App() {
   const [packages, setPackages] = useState<PackageItem[]>([])
   const [points, setPoints] = useState(initialPoints)
   const [selectedPackage, setSelectedPackage] = useState<PackageItem | null>(null)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [adminOrdersLoading, setAdminOrdersLoading] = useState(false)
   const [adminOrdersError, setAdminOrdersError] = useState('')
   const [adminOrdersRefresh, setAdminOrdersRefresh] = useState(0)
+  const [adminCustomers, setAdminCustomers] = useState<AdminCustomer[]>([])
+  const [adminCustomersLoading, setAdminCustomersLoading] = useState(false)
+  const [adminCustomersError, setAdminCustomersError] = useState('')
+  const [adminCustomersRefresh, setAdminCustomersRefresh] = useState(0)
   const [statusSaving, setStatusSaving] = useState(false)
   const [paymentSettingsForm, setPaymentSettingsForm] = useState<PaymentSettingsForm>({
     cardNumber: '',
@@ -388,6 +428,11 @@ function App() {
     const matchesPoint = pointFilter === null || item.point === pointFilter
     return matchesSearch && matchesStatus && matchesPoint
   }), [packages, search, statusFilter, pointFilter])
+
+  const pendingOrderPackages = useMemo(
+    () => packages.filter((item) => item.status === 'Pendiente de compra'),
+    [packages],
+  )
 
   useEffect(() => {
     if (filteredPackages.some((item) => item.id === selectedPackage?.id)) return
@@ -449,9 +494,41 @@ function App() {
     return () => { active = false }
   }, [showAdmin, activeNav])
 
+  useEffect(() => {
+    if (!showAdmin || activeNav !== 'Clientes') return
+    let active = true
+    async function loadAdminCustomers() {
+      setAdminCustomersLoading(true)
+      setAdminCustomersError('')
+      try {
+        const { data, error } = await supabase.rpc('get_admin_customers')
+        if (error) throw error
+        if (!Array.isArray(data)) throw new Error('Supabase devolvió una lista de clientes no válida.')
+        const loadedCustomers = data.map(mapAdminCustomer)
+        if (active) setAdminCustomers(loadedCustomers)
+      } catch (cause: unknown) {
+        if (active) setAdminCustomersError(getAdminAuthError(cause) || 'No se pudieron cargar las cuentas de clientes.')
+      } finally {
+        if (active) setAdminCustomersLoading(false)
+      }
+    }
+
+    void loadAdminCustomers()
+    return () => { active = false }
+  }, [showAdmin, activeNav, adminCustomersRefresh])
+
   const notify = (message: string) => {
     setToast(message)
     window.setTimeout(() => setToast(''), 2600)
+  }
+
+  const openPendingOrder = (item: PackageItem) => {
+    setActiveNav('Paquetes')
+    setSearch('')
+    setStatusFilter('Todos los estados')
+    setPointFilter(null)
+    setSelectedPackage(item)
+    setNotificationsOpen(false)
   }
 
   useEffect(() => {
@@ -754,7 +831,42 @@ function App() {
           <div className="top-actions">
             <button className="home-link" onClick={() => { window.history.replaceState({}, '', '/'); setShowAdmin(false) }}>Ver página pública</button>
             <button className="home-link" onClick={logoutAdmin}>Cerrar sesión</button>
-            <button className="icon-button" aria-label="Notificaciones"><Bell size={19} /><span className="notification-dot" /></button>
+            <div className="notification-wrap">
+              <button
+                className="icon-button notification-button"
+                aria-label={`Notificaciones: ${pendingOrderPackages.length} pedidos pendientes por comprar`}
+                aria-expanded={notificationsOpen}
+                aria-controls="pending-order-notifications"
+                onClick={() => setNotificationsOpen((open) => !open)}
+              >
+                <Bell size={19} />
+                {pendingOrderPackages.length > 0 && (
+                  <span className="notification-count">{pendingOrderPackages.length > 9 ? '9+' : pendingOrderPackages.length}</span>
+                )}
+              </button>
+              {notificationsOpen && (
+                <div className="notification-dropdown" id="pending-order-notifications" role="region" aria-label="Pedidos pendientes por comprar">
+                  <div className="notification-heading">
+                    <strong>Pedidos pendientes por comprar</strong>
+                    <span>{pendingOrderPackages.length}</span>
+                  </div>
+                  {adminOrdersLoading
+                    ? <p className="notification-empty">Cargando pedidos…</p>
+                    : adminOrdersError
+                      ? <p className="notification-empty notification-error" role="alert">{adminOrdersError}</p>
+                      : pendingOrderPackages.length > 0
+                        ? <div className="notification-list">
+                          {pendingOrderPackages.map((item) => (
+                            <button className="notification-item" key={item.id} onClick={() => openPendingOrder(item)}>
+                              <span><strong>{item.tracking}</strong><small>{item.customer}</small></span>
+                              <small>{item.products.length} {item.products.length === 1 ? 'artículo' : 'artículos'}</small>
+                            </button>
+                          ))}
+                        </div>
+                        : <p className="notification-empty">No hay pedidos pendientes por comprar.</p>}
+                </div>
+              )}
+            </div>
             <div className="divider" />
             <span className="top-admin">Administración</span>
           </div>
@@ -950,7 +1062,43 @@ function App() {
         )}
 
         {activeNav === 'Clientes' && (
-          <div className="content placeholder"><Package size={30} /><h2>{activeNav}</h2><p>Este módulo está preparado para integrarse con los datos operativos.</p></div>
+          <div className="content">
+            <section className="customers-toolbar">
+              <div>
+                <span className="section-kicker">GESTIÓN DE CUENTAS</span>
+                <h2>Clientes registrados</h2>
+                <p>Información de las cuentas creadas. Las contraseñas nunca se muestran.</p>
+              </div>
+              <div className="customer-actions">
+                <span>{adminCustomers.length} {adminCustomers.length === 1 ? 'cuenta' : 'cuentas'}</span>
+                <button className="primary-button" onClick={() => setAdminCustomersRefresh((current) => current + 1)} disabled={adminCustomersLoading}>
+                  {adminCustomersLoading ? 'Actualizando…' : 'Actualizar clientes'}
+                </button>
+              </div>
+            </section>
+            <section className="table-card customers-card">
+              <table className="customers-table">
+                <thead>
+                  <tr><th>Nombre</th><th>Teléfono</th><th>Fecha de registro</th><th>Pedidos</th></tr>
+                </thead>
+                <tbody>
+                  {adminCustomers.map((account) => (
+                    <tr key={account.id}>
+                      <td><strong>{account.fullName}</strong></td>
+                      <td>{account.phone}</td>
+                      <td>{new Date(account.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</td>
+                      <td>{account.orderCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {adminCustomersLoading && <div className="empty-state">Cargando cuentas de clientes…</div>}
+              {adminCustomersError && <div className="form-error" role="alert">{adminCustomersError}</div>}
+              {!adminCustomersLoading && !adminCustomersError && adminCustomers.length === 0 && (
+                <div className="empty-state">Todavía no hay cuentas de clientes registradas.</div>
+              )}
+            </section>
+          </div>
         )}
 
         {activeNav === 'Configuración' && (
