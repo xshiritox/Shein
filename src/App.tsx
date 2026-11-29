@@ -1562,7 +1562,6 @@ function HomePage({
             ? <button className="nav-order" onClick={() => { setMenuOpen(false); onOpenProfile() }}>Mi perfil</button>
             : <button className="nav-order" onClick={() => { setMenuOpen(false); setCustomerAuthMode('register'); setCustomerAuthOpen(true) }}>Crear cuenta</button>}
           {!customer && <button className="admin-entry" onClick={() => { setMenuOpen(false); setCustomerAuthMode('login'); setCustomerAuthOpen(true) }}>Iniciar sesión</button>}
-          <button className="admin-entry" onClick={() => { setMenuOpen(false); requestOrder() }}>Hacer un pedido</button>
           {installPrompt && <button className="install-app-button" onClick={installApp}>Instalar app</button>}
         </nav>
       </header>
