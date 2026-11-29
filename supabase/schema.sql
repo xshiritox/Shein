@@ -10,6 +10,7 @@ create table if not exists public.customer_orders (
   pickup_point text not null,
   status text not null default 'Pendiente de compra'
     check (status in (
+      'Pendiente de aprobación',
       'Pendiente de compra',
       'Comprado',
       'En tránsito',
@@ -22,6 +23,21 @@ create table if not exists public.customer_orders (
   created_at timestamptz not null default now(),
   delivery_date timestamptz
 );
+
+alter table public.customer_orders
+  drop constraint if exists customer_orders_status_check;
+alter table public.customer_orders
+  add constraint customer_orders_status_check
+  check (status in (
+    'Pendiente de aprobación',
+    'Pendiente de compra',
+    'Comprado',
+    'En tránsito',
+    'Recibido en Cuba',
+    'En traslado',
+    'Disponible para recoger',
+    'Entregado'
+  ));
 
 alter table public.customer_orders
   drop constraint if exists customer_orders_locality_check;
@@ -128,6 +144,8 @@ grant insert (
   pickup_point
 ) on table public.customer_orders to authenticated;
 
+revoke insert on table public.customer_orders from authenticated;
+
 drop policy if exists customer_orders_select_own on public.customer_orders;
 create policy customer_orders_select_own
   on public.customer_orders
@@ -136,11 +154,6 @@ create policy customer_orders_select_own
   using ((select auth.uid()) = user_id);
 
 drop policy if exists customer_orders_insert_own on public.customer_orders;
-create policy customer_orders_insert_own
-  on public.customer_orders
-  for insert
-  to authenticated
-  with check ((select auth.uid()) = user_id);
 
 create table if not exists public.admin_users (
   user_id uuid primary key references auth.users (id) on delete cascade,
@@ -250,6 +263,403 @@ $$;
 revoke all on function public.admin_update_payment_settings(text, text, numeric) from public, anon, authenticated;
 grant execute on function public.admin_update_payment_settings(text, text, numeric) to authenticated;
 
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'transfer-receipts',
+  'transfer-receipts',
+  false,
+  10485760,
+  array['image/jpeg', 'image/png', 'image/webp']::text[]
+)
+on conflict (id) do update
+set
+  public = false,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+create table if not exists public.transfer_receipts (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.customer_orders (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  storage_path text not null unique,
+  status text not null default 'pendiente'
+    check (status in ('pendiente', 'aprobado', 'rechazado')),
+  rejection_reason text,
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by uuid references auth.users (id)
+);
+
+alter table public.transfer_receipts
+  add column if not exists exchange_rate numeric;
+
+update public.transfer_receipts as receipts
+set exchange_rate = settings.exchange_rate
+from public.payment_settings as settings
+where receipts.exchange_rate is null
+  and settings.id = true;
+
+create index if not exists transfer_receipts_order_created_at_idx
+  on public.transfer_receipts (order_id, created_at desc);
+create index if not exists transfer_receipts_pending_idx
+  on public.transfer_receipts (created_at desc)
+  where status = 'pendiente';
+
+alter table public.transfer_receipts enable row level security;
+revoke all on table public.transfer_receipts from public, anon, authenticated;
+grant select (
+  id,
+  order_id,
+  status,
+  rejection_reason,
+  created_at
+) on table public.transfer_receipts to authenticated;
+
+drop policy if exists transfer_receipts_select_own on public.transfer_receipts;
+create policy transfer_receipts_select_own
+  on public.transfer_receipts
+  for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists transfer_receipts_storage_select on storage.objects;
+create policy transfer_receipts_storage_select
+  on storage.objects
+  for select
+  to authenticated
+  using (
+    bucket_id = 'transfer-receipts'
+    and (
+      (storage.foldername(name))[1] = (select auth.uid())::text
+      or exists (
+        select 1
+        from public.admin_users as admins
+        where admins.user_id = (select auth.uid())
+      )
+    )
+  );
+
+drop policy if exists transfer_receipts_storage_insert on storage.objects;
+create policy transfer_receipts_storage_insert
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'transfer-receipts'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and (storage.foldername(name))[2] is not null
+  );
+
+drop policy if exists transfer_receipts_storage_delete_unlinked on storage.objects;
+create policy transfer_receipts_storage_delete_unlinked
+  on storage.objects
+  for delete
+  to authenticated
+  using (
+    bucket_id = 'transfer-receipts'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and not exists (
+      select 1
+      from public.transfer_receipts as receipts
+      where receipts.storage_path = name
+    )
+  );
+
+create or replace function public.customer_create_order_with_transfer(
+  p_order_id uuid,
+  p_tracking text,
+  p_links text[],
+  p_prices numeric[],
+  p_quantities integer[],
+  p_product_details text[],
+  p_locality text,
+  p_pickup_point text,
+  p_storage_path text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  customer_id uuid := auth.uid();
+  order_exchange_rate numeric;
+begin
+  if customer_id is null then
+    raise exception 'Sign-in required' using errcode = '42501';
+  end if;
+
+  select settings.exchange_rate
+  into order_exchange_rate
+  from public.payment_settings as settings
+  where settings.id = true;
+
+  if order_exchange_rate is null then
+    raise exception 'Payment settings are not configured' using errcode = '22023';
+  end if;
+
+  if p_order_id is null
+    or p_tracking is null
+    or p_links is null
+    or cardinality(p_links) not between 1 and 8
+    or array_position(p_links, null) is not null
+    or p_prices is null
+    or cardinality(p_prices) <> cardinality(p_links)
+    or array_position(p_prices, null) is not null
+    or not (0 < all(p_prices))
+    or p_quantities is null
+    or cardinality(p_quantities) <> cardinality(p_links)
+    or array_position(p_quantities, null) is not null
+    or not (0 < all(p_quantities))
+    or p_product_details is null
+    or cardinality(p_product_details) <> cardinality(p_links)
+    or array_position(p_product_details, null) is not null
+    or p_locality not in ('Chaparra', 'Puerto Padre', 'Delicia', 'Lora')
+    or p_pickup_point is null
+  then
+    raise exception 'Invalid order details' using errcode = '22023';
+  end if;
+
+  if p_storage_path is null
+    or (storage.foldername(p_storage_path))[1] is distinct from customer_id::text
+    or (storage.foldername(p_storage_path))[2] is distinct from p_order_id::text
+    or not exists (
+      select 1
+      from storage.objects as objects
+      where objects.bucket_id = 'transfer-receipts'
+        and objects.name = p_storage_path
+    )
+  then
+    raise exception 'Transfer image is missing or invalid' using errcode = '22023';
+  end if;
+
+  insert into public.customer_orders (
+    id,
+    user_id,
+    tracking,
+    links,
+    prices,
+    quantities,
+    product_details,
+    locality,
+    pickup_point,
+    status
+  )
+  values (
+    p_order_id,
+    customer_id,
+    p_tracking,
+    p_links,
+    p_prices,
+    p_quantities,
+    p_product_details,
+    p_locality,
+    p_pickup_point,
+    'Pendiente de aprobación'
+  );
+
+  insert into public.transfer_receipts (order_id, user_id, storage_path, exchange_rate)
+  values (p_order_id, customer_id, p_storage_path, order_exchange_rate);
+
+  return p_order_id;
+end;
+$$;
+
+revoke all on function public.customer_create_order_with_transfer(uuid, text, text[], numeric[], integer[], text[], text, text, text) from public, anon, authenticated;
+grant execute on function public.customer_create_order_with_transfer(uuid, text, text[], numeric[], integer[], text[], text, text, text) to authenticated;
+
+create or replace function public.customer_resubmit_transfer_receipt(
+  p_order_id uuid,
+  p_storage_path text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  customer_id uuid := auth.uid();
+  receipt_id uuid;
+  receipt_exchange_rate numeric;
+begin
+  if customer_id is null then
+    raise exception 'Sign-in required' using errcode = '42501';
+  end if;
+
+  if not exists (
+    select 1
+    from public.customer_orders as orders
+    where orders.id = p_order_id
+      and orders.user_id = customer_id
+      and orders.status = 'Pendiente de aprobación'
+  ) or not exists (
+    select 1
+    from public.transfer_receipts as receipts
+    where receipts.order_id = p_order_id
+      and receipts.user_id = customer_id
+      and receipts.status = 'rechazado'
+      and receipts.created_at = (
+        select max(latest.created_at)
+        from public.transfer_receipts as latest
+        where latest.order_id = p_order_id
+          and latest.user_id = customer_id
+      )
+  ) then
+    raise exception 'This order does not allow a transfer resubmission' using errcode = '42501';
+  end if;
+
+  if p_storage_path is null
+    or (storage.foldername(p_storage_path))[1] is distinct from customer_id::text
+    or (storage.foldername(p_storage_path))[2] is distinct from p_order_id::text
+    or not exists (
+      select 1
+      from storage.objects as objects
+      where objects.bucket_id = 'transfer-receipts'
+        and objects.name = p_storage_path
+    )
+  then
+    raise exception 'Transfer image is missing or invalid' using errcode = '22023';
+  end if;
+
+  select receipts.exchange_rate
+  into receipt_exchange_rate
+  from public.transfer_receipts as receipts
+  where receipts.order_id = p_order_id
+    and receipts.user_id = customer_id
+    and receipts.status = 'rechazado'
+  order by receipts.created_at desc
+  limit 1;
+
+  if receipt_exchange_rate is null then
+    select settings.exchange_rate
+    into receipt_exchange_rate
+    from public.payment_settings as settings
+    where settings.id = true;
+  end if;
+
+  if receipt_exchange_rate is null then
+    raise exception 'Exchange rate is not available for this order' using errcode = '22023';
+  end if;
+
+  insert into public.transfer_receipts (order_id, user_id, storage_path, exchange_rate)
+  values (p_order_id, customer_id, p_storage_path, receipt_exchange_rate)
+  returning id into receipt_id;
+
+  return receipt_id;
+end;
+$$;
+
+revoke all on function public.customer_resubmit_transfer_receipt(uuid, text) from public, anon, authenticated;
+grant execute on function public.customer_resubmit_transfer_receipt(uuid, text) to authenticated;
+
+drop function if exists public.get_admin_transfer_receipts();
+create function public.get_admin_transfer_receipts()
+returns table (
+  receipt_id uuid,
+  order_id uuid,
+  tracking text,
+  customer_name text,
+  customer_phone text,
+  locality text,
+  pickup_point text,
+  links text[],
+  prices numeric[],
+  quantities integer[],
+  storage_path text,
+  exchange_rate numeric,
+  submitted_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  return query
+  select
+    receipts.id,
+    orders.id,
+    orders.tracking,
+    coalesce(users.raw_user_meta_data ->> 'full_name', users.email, 'Cliente'),
+    coalesce(users.raw_user_meta_data ->> 'contact_phone', users.phone, ''),
+    orders.locality,
+    orders.pickup_point,
+    orders.links,
+    orders.prices,
+    orders.quantities,
+    receipts.storage_path,
+    coalesce(receipts.exchange_rate, settings.exchange_rate),
+    receipts.created_at
+  from public.transfer_receipts as receipts
+  join public.customer_orders as orders on orders.id = receipts.order_id
+  join auth.users as users on users.id = receipts.user_id
+  left join public.payment_settings as settings on settings.id = true
+  where receipts.status = 'pendiente'
+  order by receipts.created_at asc;
+end;
+$$;
+
+revoke all on function public.get_admin_transfer_receipts() from public, anon, authenticated;
+grant execute on function public.get_admin_transfer_receipts() to authenticated;
+
+create or replace function public.admin_review_transfer_receipt(
+  p_receipt_id uuid,
+  p_approve boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  related_order_id uuid;
+begin
+  if not exists (
+    select 1
+    from public.admin_users as admins
+    where admins.user_id = auth.uid()
+  ) then
+    raise exception 'Administrator access required' using errcode = '42501';
+  end if;
+
+  update public.transfer_receipts as receipts
+  set
+    status = case when p_approve then 'aprobado' else 'rechazado' end,
+    rejection_reason = case when p_approve then null else 'Comprobante rechazado. Sube una captura legible de la transferencia.' end,
+    reviewed_at = now(),
+    reviewed_by = auth.uid()
+  where receipts.id = p_receipt_id
+    and receipts.status = 'pendiente'
+  returning receipts.order_id into related_order_id;
+
+  if related_order_id is null then
+    raise exception 'Pending transfer receipt not found' using errcode = 'P0002';
+  end if;
+
+  if p_approve then
+    update public.customer_orders as orders
+    set status = 'Pendiente de compra'
+    where orders.id = related_order_id
+      and orders.status = 'Pendiente de aprobación';
+
+    if not found then
+      raise exception 'Order is not awaiting transfer approval' using errcode = 'P0002';
+    end if;
+  end if;
+end;
+$$;
+
+revoke all on function public.admin_review_transfer_receipt(uuid, boolean) from public, anon, authenticated;
+grant execute on function public.admin_review_transfer_receipt(uuid, boolean) to authenticated;
+
 create or replace function public.get_customer_pickup_code(order_id uuid)
 returns text
 language sql
@@ -316,6 +726,7 @@ begin
     orders.delivery_date
   from public.customer_orders as orders
   join auth.users as users on users.id = orders.user_id
+  where orders.status <> 'Pendiente de aprobación'
   order by orders.created_at desc;
 end;
 $$;

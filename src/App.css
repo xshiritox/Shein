@@ -128,6 +128,36 @@ tbody tr:hover { background: #fafcfc; }
 .customers-table { min-width: 650px; }
 .customers-table td { height: 58px; }
 .customers-table td:last-child { color: #4b3370; font-weight: 700; }
+.nav-count { min-width: 19px; height: 19px; margin-left: auto; border-radius: 12px; background: #e8ddfb; color: #5e35ae; display: inline-flex; align-items: center; justify-content: center; padding: 0 5px; font-size: 10px; font-weight: 800; }
+.transfer-receipts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 16px; }
+.transfer-receipt-card { min-width: 0; overflow: hidden; border: 1px solid #e8e2ef; border-radius: 12px; background: #fff; box-shadow: 0 8px 26px #25133a08; }
+.transfer-receipt-image { display: block; height: 260px; background: #f2eef8; text-align: center; }
+.transfer-receipt-image img { width: 100%; height: 100%; object-fit: contain; }
+.transfer-receipt-details { display: grid; gap: 14px; padding: 17px; }
+.transfer-receipt-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.transfer-receipt-heading h3 { margin: 0; color: #211a2b; font-size: 16px; }
+.transfer-receipt-heading > strong { color: #5e35ae; font-size: 14px; }
+.transfer-expected-amount { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid #e6dcf5; border-radius: 9px; background: #f7f3fc; padding: 11px 12px; }
+.transfer-expected-amount > div { display: grid; gap: 4px; }
+.transfer-expected-amount span { color: #756a82; font-size: 11px; }
+.transfer-expected-amount strong { color: #4c287a; font-size: 17px; }
+.transfer-expected-amount small { color: #756a82; font-size: 10px; text-align: right; }
+.transfer-customer-details { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.transfer-customer-details > div { min-width: 0; display: grid; gap: 4px; }
+.transfer-customer-details span { color: #83788f; font-size: 10px; }
+.transfer-customer-details strong { color: #342b3e; font-size: 12px; overflow-wrap: anywhere; }
+.transfer-receipt-products { display: flex; flex-wrap: wrap; gap: 8px; }
+.transfer-receipt-products a { color: #7040cf; font-size: 11px; text-decoration: none; }
+.transfer-review-actions { display: flex; justify-content: flex-end; gap: 9px; }
+.transfer-review-actions button { min-height: 40px; }
+.transfer-customer-status { margin-top: 16px; border-radius: 8px; background: #f1ebfb; padding: 12px 14px; color: #5b359e; font-size: 12px; line-height: 1.5; }
+.transfer-customer-status.rejected { margin-top: 0; background: #fff1ef; color: #a6403b; }
+.transfer-resubmit { display: grid; gap: 10px; margin-top: 16px; }
+.receipt-file-label { display: grid; gap: 7px; color: #594f64; font-size: 12px; font-weight: 700; }
+.receipt-file-label input { height: auto; min-height: 40px; padding: 8px; }
+.receipt-file-name { margin-top: 8px; color: #5b359e; font-size: 12px; overflow-wrap: anywhere; }
+.transfer-resubmit .receipt-file-name { margin-top: 0; }
+.transfer-resubmit .primary-button { justify-self: start; }
 
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; background: rgba(20, 35, 48, .38); backdrop-filter: blur(2px); }
 .modal { width: 440px; border-radius: 12px; background: #fff; padding: 22px; box-shadow: 0 20px 60px rgba(20, 35, 48, .18); }
@@ -174,8 +204,6 @@ tbody tr:hover { background: #fafcfc; }
 .payment-instructions > div b { text-align: right; overflow-wrap: anywhere; }
 .payment-instructions p { margin: 0; color: #6d6278; font-size: 11px; line-height: 1.5; }
 .confirmation-total { margin-top: 14px; }
-.transfer-confirmation { display: grid !important; grid-template-columns: 18px 1fr; align-items: start; gap: 9px !important; margin-top: 14px !important; color: #57496a !important; font-size: 12px !important; font-weight: 500 !important; line-height: 1.5; }
-.transfer-confirmation input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: #7544dc; }
 .settings-card { max-width: 760px; padding: 26px; border: 1px solid #e8e2ef; border-radius: 13px; background: #fff; box-shadow: 0 8px 26px #25133a08; }
 .settings-heading h2 { margin: 5px 0 7px; color: #211a2b; font-size: 21px; }
 .settings-heading p { max-width: 580px; margin: 0; color: #706779; font-size: 13px; line-height: 1.6; }
@@ -435,6 +463,8 @@ tbody tr:hover { background: #fafcfc; }
   .points-grid { grid-template-columns: 1fr; }
   .customers-toolbar { align-items: flex-start; flex-direction: column; }
   .customer-actions { width: 100%; justify-content: space-between; }
+  .transfer-expected-amount { align-items: flex-start; flex-direction: column; }
+  .transfer-expected-amount small { text-align: left; }
   .modal { width: calc(100vw - 32px); }
 }
 
@@ -473,6 +503,8 @@ tbody tr:hover { background: #faf8fd; }
 .selected-row { background: #f3edfd !important; box-shadow: inset 3px 0 #8050e6; }
 .status-badge.pending { background: #f1edf6; color: #635b6d; }
 .status-badge.pending i { background: #8e829e; }
+.status-badge.pending-approval { background: #fff5dd; color: #916b1f; }
+.status-badge.pending-approval i { background: #daa84a; }
 .status-badge.transit { background: #ede6fb; color: #6944b2; }
 .status-badge.transit i { background: #8756df; }
 .status-badge.available { background: #7544dc; color: #fff; }
@@ -501,6 +533,8 @@ tbody tr:hover { background: #faf8fd; }
 .modal label { color: #594f64; }
 .modal input, .modal select { border-color: #e4ddec; border-radius: 9px; color: #211a2b; }
 .modal input:focus, .modal select:focus { border-color: #8552e8; box-shadow: 0 0 0 3px #8552e81c; }
+.modal .receipt-file-label { display: grid; margin-top: 14px; }
+.modal .receipt-file-label input { height: auto; min-height: 40px; padding: 8px; }
 .verify-copy { color: #6f667a; }
 .toast { background: #211331; box-shadow: 0 12px 32px #21133135; }
 .delete-order-button { background: #fff0ef; color: #ad453e; }

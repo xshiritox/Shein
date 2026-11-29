@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Clock3,
   Compass,
+  CreditCard,
   MapPin,
   Menu,
   Package,
@@ -24,6 +25,7 @@ import { phoneToAuthEmail, supabase } from './supabase'
 import './App.css'
 
 type PackageStatus =
+  | 'Pendiente de aprobación'
   | 'Pendiente de compra'
   | 'Comprado'
   | 'En tránsito'
@@ -110,6 +112,30 @@ type AdminCustomer = {
   orderCount: number
 }
 
+type CustomerTransferReceipt = {
+  id: string
+  status: 'pendiente' | 'aprobado' | 'rechazado'
+  rejectionReason: string | null
+  createdAt: string
+}
+
+type AdminTransferReceipt = {
+  id: string
+  orderId: string
+  tracking: string
+  customer: string
+  customerPhone: string
+  locality: string
+  pickupPoint: string
+  products: CustomerOrderProduct[]
+  exchangeRate: number | null
+  exchangeRateSource: 'saved' | 'current' | 'unavailable'
+  expectedTransferCents: number | null
+  storagePath: string
+  imageUrl: string
+  submittedAt: string
+}
+
 type CustomerOrder = {
   id: string
   tracking: string
@@ -120,9 +146,35 @@ type CustomerOrder = {
   createdAt: string
   deliveryDate: string | null
   pickupCode?: string
+  transferReceipt?: CustomerTransferReceipt
 }
 
 const adminAuthEmail = 'admin@accounts.cupack.invalid'
+const transferImageExtensions: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+}
+const maxTransferImageSize = 10 * 1024 * 1024
+
+function validateTransferImage(file: File) {
+  if (!transferImageExtensions[file.type]) {
+    throw new Error('El comprobante debe ser una imagen JPG, PNG o WebP.')
+  }
+  if (file.size > maxTransferImageSize) {
+    throw new Error('La imagen no puede superar los 10 MB.')
+  }
+}
+
+async function uploadTransferImage(userId: string, orderId: string, file: File) {
+  validateTransferImage(file)
+  const path = `${userId}/${orderId}/${crypto.randomUUID()}.${transferImageExtensions[file.type]}`
+  const { error } = await supabase.storage
+    .from('transfer-receipts')
+    .upload(path, file, { contentType: file.type, cacheControl: '3600', upsert: false })
+  if (error) throw error
+  return path
+}
 
 function toE164Phone(value: string) {
   const trimmed = value.trim()
@@ -332,6 +384,57 @@ function mapAdminCustomer(value: unknown): AdminCustomer {
   }
 }
 
+function mapAdminTransferReceipt(value: unknown, fallbackExchangeRate: number | null): Omit<AdminTransferReceipt, 'imageUrl'> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Supabase devolvió un comprobante con formato no válido.')
+  }
+  const row = value as Record<string, unknown>
+  const savedExchangeRate = row.exchange_rate === null || row.exchange_rate === undefined
+    ? null
+    : Number(row.exchange_rate)
+  if (
+    typeof row.receipt_id !== 'string'
+    || typeof row.order_id !== 'string'
+    || typeof row.tracking !== 'string'
+    || typeof row.customer_name !== 'string'
+    || typeof row.customer_phone !== 'string'
+    || typeof row.locality !== 'string'
+    || typeof row.pickup_point !== 'string'
+    || typeof row.storage_path !== 'string'
+    || typeof row.submitted_at !== 'string'
+    || (savedExchangeRate !== null && (!Number.isFinite(savedExchangeRate) || savedExchangeRate <= 0))
+    || Number.isNaN(new Date(row.submitted_at).getTime())
+  ) {
+    throw new Error('Supabase devolvió un comprobante con datos no válidos.')
+  }
+
+  const products = mapOrderProducts(row.links, row.prices, null, row.quantities)
+  const exchangeRate = savedExchangeRate ?? fallbackExchangeRate
+  const exchangeRateSource = savedExchangeRate !== null ? 'saved' : exchangeRate !== null ? 'current' : 'unavailable'
+  const expectedTransferCents = exchangeRate === null || products.some((product) => product.price === null)
+    ? null
+    : products.reduce(
+      (total, product) => total + Math.round(Math.round((product.price ?? 0) * product.quantity * 100) * exchangeRate),
+      0,
+    )
+
+  return {
+    id: row.receipt_id,
+    orderId: row.order_id,
+    tracking: row.tracking,
+    customer: row.customer_name,
+    customerPhone: row.customer_phone,
+    locality: row.locality,
+    pickupPoint: row.pickup_point,
+    products,
+    exchangeRate,
+    exchangeRateSource,
+    expectedTransferCents,
+    storagePath: row.storage_path,
+    submittedAt: row.submitted_at,
+  }
+}
+
 function calculatePriceBreakdown(price: number): PriceBreakdown {
   const baseCents = Math.round(price * 100)
   const finalCents = Math.round((baseCents * 13) / 10)
@@ -399,6 +502,11 @@ function App() {
   const [adminCustomersLoading, setAdminCustomersLoading] = useState(false)
   const [adminCustomersError, setAdminCustomersError] = useState('')
   const [adminCustomersRefresh, setAdminCustomersRefresh] = useState(0)
+  const [adminTransfers, setAdminTransfers] = useState<AdminTransferReceipt[]>([])
+  const [adminTransfersLoading, setAdminTransfersLoading] = useState(false)
+  const [adminTransfersError, setAdminTransfersError] = useState('')
+  const [adminTransfersRefresh, setAdminTransfersRefresh] = useState(0)
+  const [transferReviewBusyId, setTransferReviewBusyId] = useState<string | null>(null)
   const [statusSaving, setStatusSaving] = useState(false)
   const [paymentSettingsForm, setPaymentSettingsForm] = useState<PaymentSettingsForm>({
     cardNumber: '',
@@ -532,6 +640,45 @@ function App() {
     return () => { active = false }
   }, [showAdmin, activeNav, adminCustomersRefresh])
 
+  useEffect(() => {
+    if (!showAdmin) return
+    let active = true
+    async function loadAdminTransfers() {
+      setAdminTransfersLoading(true)
+      setAdminTransfersError('')
+      try {
+        const { data, error } = await supabase.rpc('get_admin_transfer_receipts')
+        if (error) throw error
+        if (!Array.isArray(data)) throw new Error('Supabase devolvió una lista de comprobantes no válida.')
+        const initiallyMapped = data.map((row) => mapAdminTransferReceipt(row, null))
+        let fallbackExchangeRate: number | null = null
+        if (initiallyMapped.some((receipt) => receipt.exchangeRate === null)) {
+          const { data: settings, error: settingsError } = await supabase.rpc('get_customer_payment_settings')
+          if (settingsError) throw settingsError
+          if (Array.isArray(settings) && settings.length > 0) {
+            fallbackExchangeRate = mapPaymentSettings(settings[0]).exchangeRate
+          }
+        }
+        const receipts = await Promise.all(data.map(async (row) => {
+          const receipt = mapAdminTransferReceipt(row, fallbackExchangeRate)
+          const { data: signedImage, error: signedImageError } = await supabase.storage
+            .from('transfer-receipts')
+            .createSignedUrl(receipt.storagePath, 3600)
+          if (signedImageError) throw signedImageError
+          return { ...receipt, imageUrl: signedImage.signedUrl }
+        }))
+        if (active) setAdminTransfers(receipts)
+      } catch (cause: unknown) {
+        if (active) setAdminTransfersError(getAdminAuthError(cause) || 'No se pudieron cargar los comprobantes de transferencia.')
+      } finally {
+        if (active) setAdminTransfersLoading(false)
+      }
+    }
+
+    void loadAdminTransfers()
+    return () => { active = false }
+  }, [showAdmin, adminTransfersRefresh])
+
   const notify = (message: string) => {
     setToast(message)
     window.setTimeout(() => setToast(''), 2600)
@@ -544,6 +691,25 @@ function App() {
     setPointFilter(null)
     setSelectedPackage(item)
     setNotificationsOpen(false)
+  }
+
+  const reviewTransferReceipt = async (receipt: AdminTransferReceipt, approve: boolean) => {
+    setTransferReviewBusyId(receipt.id)
+    setAdminTransfersError('')
+    try {
+      const { error } = await supabase.rpc('admin_review_transfer_receipt', {
+        p_receipt_id: receipt.id,
+        p_approve: approve,
+      })
+      if (error) throw error
+      setAdminTransfersRefresh((current) => current + 1)
+      setAdminOrdersRefresh((current) => current + 1)
+      notify(approve ? 'Transferencia aprobada; pedido enviado a Pendiente de compra.' : 'Comprobante rechazado; el cliente podrá enviar otro.')
+    } catch (cause: unknown) {
+      setAdminTransfersError(getAdminAuthError(cause) || 'No se pudo revisar el comprobante.')
+    } finally {
+      setTransferReviewBusyId(null)
+    }
   }
 
   useEffect(() => {
@@ -818,6 +984,7 @@ function App() {
         <nav className="nav">
           {[
             ['Paquetes', Package],
+            ['Transferencias', CreditCard],
             ['Puntos de recogida', MapPin],
             ['Clientes', Users],
             ['Configuración', Settings],
@@ -826,9 +993,14 @@ function App() {
               key={String(label)}
               className={activeNav === label ? 'nav-item active' : 'nav-item'}
               onClick={() => setActiveNav(String(label))}
+              aria-label={label === 'Transferencias' ? `Transferencias, ${adminTransfers.length} pendientes` : String(label)}
+              title={String(label)}
             >
               <Icon size={18} />
               <span>{String(label)}</span>
+              {label === 'Transferencias' && adminTransfers.length > 0 && (
+                <span className="nav-count">{adminTransfers.length > 9 ? '9+' : adminTransfers.length}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -1078,6 +1250,92 @@ function App() {
           </div>
         )}
 
+        {activeNav === 'Transferencias' && (
+          <div className="content">
+            <section className="customers-toolbar">
+              <div>
+                <span className="section-kicker">REVISIÓN DE PAGOS</span>
+                <h2>Transferencias pendientes</h2>
+                <p>Revisa la captura y aprueba el pago para enviar el pedido a Pendiente de compra.</p>
+              </div>
+              <div className="customer-actions">
+                <span>{adminTransfers.length} pendientes</span>
+                <button className="primary-button" onClick={() => setAdminTransfersRefresh((current) => current + 1)} disabled={adminTransfersLoading}>
+                  {adminTransfersLoading ? 'Actualizando…' : 'Actualizar transferencias'}
+                </button>
+              </div>
+            </section>
+            {adminTransfersError && <div className="form-error" role="alert">{adminTransfersError}</div>}
+            {adminTransfersLoading && <div className="empty-state">Cargando comprobantes…</div>}
+            {!adminTransfersLoading && !adminTransfersError && adminTransfers.length === 0 && (
+              <div className="empty-state">No hay comprobantes pendientes de revisión.</div>
+            )}
+            <section className="transfer-receipts-grid" aria-label="Comprobantes pendientes">
+              {adminTransfers.map((receipt) => {
+                const totalUsdCents = receipt.products.reduce(
+                  (total, product) => total + (product.price === null ? 0 : Math.round(product.price * product.quantity * 100)),
+                  0,
+                )
+                return (
+                  <article className="transfer-receipt-card" key={receipt.id}>
+                    <a className="transfer-receipt-image" href={receipt.imageUrl} target="_blank" rel="noreferrer">
+                      <img src={receipt.imageUrl} alt={`Captura de transferencia del pedido ${receipt.tracking}`} />
+                    </a>
+                    <div className="transfer-receipt-details">
+                      <div className="transfer-receipt-heading">
+                        <div><span className="eyebrow">PEDIDO</span><h3>{receipt.tracking}</h3></div>
+                        <strong>{formatPrice(totalUsdCents)} USD</strong>
+                      </div>
+                      <div className="transfer-expected-amount">
+                        <div>
+                          <span>Debió transferir</span>
+                          <strong>{receipt.expectedTransferCents === null ? 'No disponible' : formatCupAmount(receipt.expectedTransferCents)}</strong>
+                        </div>
+                        <small>
+                          {receipt.exchangeRateSource === 'saved'
+                            ? `Tasa aplicada al enviarlo: 1 USD = ${formatCupAmount(Math.round((receipt.exchangeRate ?? 0) * 100))}`
+                            : receipt.exchangeRateSource === 'current'
+                              ? `Tasa actual; este comprobante no guarda su tasa original: 1 USD = ${formatCupAmount(Math.round((receipt.exchangeRate ?? 0) * 100))}`
+                              : 'No se encontró una tasa de cambio disponible.'}
+                        </small>
+                      </div>
+                      <div className="transfer-customer-details">
+                        <div><span>Cliente</span><strong>{receipt.customer}</strong></div>
+                        <div><span>Teléfono</span><strong>{receipt.customerPhone}</strong></div>
+                        <div><span>Recogida</span><strong>{receipt.locality} · {receipt.pickupPoint}</strong></div>
+                        <div><span>Enviado</span><strong>{new Date(receipt.submittedAt).toLocaleString('es-CU', { dateStyle: 'medium', timeStyle: 'short' })}</strong></div>
+                      </div>
+                      <div className="transfer-receipt-products">
+                        {receipt.products.map((product, index) => (
+                          <a href={product.link} target="_blank" rel="noreferrer" key={`${receipt.id}-${index}`}>
+                            Producto {index + 1} × {product.quantity}
+                          </a>
+                        ))}
+                      </div>
+                      <div className="transfer-review-actions">
+                        <button
+                          className="secondary-button"
+                          onClick={() => void reviewTransferReceipt(receipt, false)}
+                          disabled={transferReviewBusyId !== null}
+                        >
+                          {transferReviewBusyId === receipt.id ? 'Revisando…' : 'Rechazar'}
+                        </button>
+                        <button
+                          className="primary-button"
+                          onClick={() => void reviewTransferReceipt(receipt, true)}
+                          disabled={transferReviewBusyId !== null}
+                        >
+                          {transferReviewBusyId === receipt.id ? 'Revisando…' : 'Aprobar transferencia'}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                )
+              })}
+            </section>
+          </div>
+        )}
+
         {activeNav === 'Clientes' && (
           <div className="content">
             <section className="customers-toolbar">
@@ -1315,6 +1573,11 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
   const [profile, setProfile] = useState<{ customer: Customer; orders: CustomerOrder[] } | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [profileRefresh, setProfileRefresh] = useState(0)
+  const [resubmissionFiles, setResubmissionFiles] = useState<Record<string, File | undefined>>({})
+  const [resubmissionErrors, setResubmissionErrors] = useState<Record<string, string>>({})
+  const [resubmissionBusyId, setResubmissionBusyId] = useState<string | null>(null)
+  const [resubmissionMessage, setResubmissionMessage] = useState('')
   const [exchangeRate, setExchangeRate] = useState<number | null>(null)
   const [exchangeRateError, setExchangeRateError] = useState('')
   const [exchangeRateLoading, setExchangeRateLoading] = useState(true)
@@ -1328,6 +1591,29 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
             .select('id, tracking, links, prices, quantities, product_details, locality, pickup_point, status, created_at, delivery_date')
             .order('created_at', { ascending: false })
           if (queryError) throw queryError
+
+          const receiptsByOrder = new Map<string, CustomerTransferReceipt>()
+          if (data?.length) {
+            const { data: receiptRows, error: receiptError } = await supabase
+              .from('transfer_receipts')
+              .select('id, order_id, status, rejection_reason, created_at')
+              .in('order_id', data.map((row) => row.id))
+              .order('created_at', { ascending: false })
+            if (receiptError) throw receiptError
+            for (const receipt of receiptRows || []) {
+              if (!receiptsByOrder.has(receipt.order_id)) {
+                if (!['pendiente', 'aprobado', 'rechazado'].includes(receipt.status)) {
+                  throw new Error('Supabase devolvió el estado de un comprobante no válido.')
+                }
+                receiptsByOrder.set(receipt.order_id, {
+                  id: receipt.id,
+                  status: receipt.status,
+                  rejectionReason: receipt.rejection_reason,
+                  createdAt: receipt.created_at,
+                })
+              }
+            }
+          }
 
           const orders = await Promise.all((data || []).map(async (row) => {
             let pickupCode: string | undefined
@@ -1345,6 +1631,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
               status: row.status,
               createdAt: row.created_at,
               deliveryDate: row.delivery_date,
+              ...(receiptsByOrder.get(row.id) ? { transferReceipt: receiptsByOrder.get(row.id) } : {}),
               ...(pickupCode ? { pickupCode } : {}),
             }
           }))
@@ -1358,7 +1645,36 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
 
     void loadProfile()
     return () => { active = false }
-  }, [customer])
+  }, [customer, profileRefresh])
+
+  const resubmitTransferReceipt = async (order: CustomerOrder) => {
+    const file = resubmissionFiles[order.id]
+    if (!file) {
+      setResubmissionErrors((current) => ({ ...current, [order.id]: 'Selecciona la nueva captura antes de enviarla.' }))
+      return
+    }
+    setResubmissionBusyId(order.id)
+    setResubmissionErrors((current) => ({ ...current, [order.id]: '' }))
+    setResubmissionMessage('')
+    try {
+      const path = await uploadTransferImage(customer.id, order.id, file)
+      const { error: submitError } = await supabase.rpc('customer_resubmit_transfer_receipt', {
+        p_order_id: order.id,
+        p_storage_path: path,
+      })
+      if (submitError) throw submitError
+      setResubmissionFiles((current) => ({ ...current, [order.id]: undefined }))
+      setResubmissionMessage(`El nuevo comprobante de ${order.tracking} fue enviado y está pendiente de aprobación.`)
+      setProfileRefresh((current) => current + 1)
+    } catch (cause: unknown) {
+      setResubmissionErrors((current) => ({
+        ...current,
+        [order.id]: getCustomerOrderError(cause) || 'No se pudo enviar el nuevo comprobante.',
+      }))
+    } finally {
+      setResubmissionBusyId(null)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -1416,6 +1732,7 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
           </div>
           {loading && <div className="profile-message">Cargando tus pedidos…</div>}
           {error && <div className="profile-message profile-error" role="alert">{error}</div>}
+          {resubmissionMessage && <div className="profile-message" role="status">{resubmissionMessage}</div>}
           {!loading && !error && profile?.orders.length === 0 && (
             <div className="no-orders"><Package size={26} /><h3>Aún no tienes pedidos</h3><p>Cuando realices un pedido, aquí podrás consultar sus enlaces, destino y estado.</p><button className="hero-primary" onClick={onBack}>Volver e iniciar un pedido <ArrowRight size={16} /></button></div>
           )}
@@ -1466,6 +1783,44 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                   <div><span>Punto de recogida</span><strong>{order.pickupPoint}</strong></div>
                   <div><span>Fecha del pedido</span><strong>{new Date(order.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</strong></div>
                 </div>
+                {order.transferReceipt?.status === 'pendiente' && (
+                  <div className="transfer-customer-status" role="status">
+                    Tu captura está pendiente de aprobación. El pedido pasará a Pendiente de compra cuando un administrador la apruebe.
+                  </div>
+                )}
+                {order.transferReceipt?.status === 'rechazado' && (
+                  <div className="transfer-resubmit">
+                    <div className="transfer-customer-status rejected" role="status">
+                      {order.transferReceipt.rejectionReason || 'El comprobante fue rechazado.'} Puedes enviar una captura nueva.
+                    </div>
+                    <label className="receipt-file-label" htmlFor={`receipt-resubmit-${order.id}`}>
+                      Captura nueva (JPG, PNG o WebP; máximo 10 MB)
+                      <input
+                        id={`receipt-resubmit-${order.id}`}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0]
+                          if (!file) return
+                          try {
+                            validateTransferImage(file)
+                            setResubmissionFiles((current) => ({ ...current, [order.id]: file }))
+                            setResubmissionErrors((current) => ({ ...current, [order.id]: '' }))
+                          } catch (cause: unknown) {
+                            setResubmissionFiles((current) => ({ ...current, [order.id]: undefined }))
+                            setResubmissionErrors((current) => ({ ...current, [order.id]: getErrorMessage(cause) || 'La imagen no es válida.' }))
+                            event.currentTarget.value = ''
+                          }
+                        }}
+                      />
+                    </label>
+                    {resubmissionFiles[order.id] && <span className="receipt-file-name">{resubmissionFiles[order.id]?.name}</span>}
+                    {resubmissionErrors[order.id] && <div className="form-error" role="alert">{resubmissionErrors[order.id]}</div>}
+                    <button className="primary-button" type="button" onClick={() => void resubmitTransferReceipt(order)} disabled={resubmissionBusyId !== null}>
+                      {resubmissionBusyId === order.id ? 'Enviando…' : 'Enviar nuevo comprobante'}
+                    </button>
+                  </div>
+                )}
                 {exchangeRate !== null && (
                   <div className="customer-order-currency">
                     <div>
@@ -1569,7 +1924,7 @@ function HomePage({
   const [orderProducts, setOrderProducts] = useState<OrderProductInput[]>([{ link: '', price: '', quantity: '1', details: '', detailsOpen: false }])
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings | null>(null)
   const [paymentSettingsLoading, setPaymentSettingsLoading] = useState(false)
-  const [transferConfirmed, setTransferConfirmed] = useState(false)
+  const [receiptFile, setReceiptFile] = useState<File | null>(null)
   const [savingOrder, setSavingOrder] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [linkError, setLinkError] = useState('')
@@ -1606,7 +1961,7 @@ function HomePage({
     setOrderProducts([{ link: '', price: '', quantity: '1', details: '', detailsOpen: false }])
     setPaymentSettings(null)
     setPaymentSettingsLoading(false)
-    setTransferConfirmed(false)
+    setReceiptFile(null)
     setLinkError('')
     setOrderOpen(true)
   }
@@ -1695,7 +2050,7 @@ function HomePage({
         return
       }
       setPaymentSettings(mapPaymentSettings(data[0]))
-      setTransferConfirmed(false)
+      setReceiptFile(null)
       setOrderStep(3)
     } catch (cause: unknown) {
       setLinkError(getCustomerOrderError(cause) || 'No se pudieron cargar los datos de transferencia.')
@@ -1710,8 +2065,8 @@ function HomePage({
       setLinkError('Inicia sesión y selecciona un punto de recogida.')
       return
     }
-    if (!transferConfirmed) {
-      setLinkError('Confirma que enviaste la transferencia para continuar.')
+    if (!receiptFile) {
+      setLinkError('Adjunta la captura de la transferencia para continuar.')
       return
     }
     setLinkError('')
@@ -1723,15 +2078,19 @@ function HomePage({
         return
       }
 
-      const { error } = await supabase.from('customer_orders').insert({
-        user_id: customer.id,
-        tracking: `CU-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`,
-        links: orderProducts.map((product) => keepSheinUrl(product.link)),
-        prices: orderProducts.map((product) => Number(product.price)),
-        quantities: orderProducts.map((product) => Number(product.quantity)),
-        product_details: orderProducts.map((product) => product.details.trim()),
-        locality,
-        pickup_point: selectedPoint.address,
+      const orderId = crypto.randomUUID()
+      const tracking = `CU-${crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`
+      const storagePath = await uploadTransferImage(customer.id, orderId, receiptFile)
+      const { error } = await supabase.rpc('customer_create_order_with_transfer', {
+        p_order_id: orderId,
+        p_tracking: tracking,
+        p_links: orderProducts.map((product) => keepSheinUrl(product.link)),
+        p_prices: orderProducts.map((product) => Number(product.price)),
+        p_quantities: orderProducts.map((product) => Number(product.quantity)),
+        p_product_details: orderProducts.map((product) => product.details.trim()),
+        p_locality: locality,
+        p_pickup_point: selectedPoint.address,
+        p_storage_path: storagePath,
       })
       if (error) throw error
       setOrderOpen(false)
@@ -1746,8 +2105,6 @@ function HomePage({
   const basePriceCents = orderProducts.map((product) => Math.round(Number(product.price) * Number(product.quantity) * 100))
   const transferCents = basePriceCents.map((cents) => Math.round(cents * (paymentSettings?.exchangeRate ?? 0)))
   const totalTransferCents = transferCents.reduce((total, cents) => total + cents, 0)
-  const whatsappNumber = paymentSettings?.phoneNumber.replace(/\D/g, '') ?? ''
-  const whatsappUrl = `https://wa.me/${whatsappNumber.length === 8 ? `53${whatsappNumber}` : whatsappNumber}?text=${encodeURIComponent('Comprobar Trasferencia')}`
 
   return (
     <div className="home-page">
@@ -1823,13 +2180,13 @@ function HomePage({
               <span className="step-number">03</span>
               <span className="step-illustration" aria-hidden="true"><ClipboardCheck size={48} strokeWidth={1.6} /></span>
               <h3>Realiza tu pedido</h3>
-              <p>En nuestra página, pega el enlace del producto, introduce su precio en dólares y completa los datos solicitados. Repite el proceso con cada artículo que quieras pedir.</p>
+              <p>Indica los productos y transfiere su valor. Adjunta la captura de la transferencia; el pedido quedará pendiente hasta que un administrador la apruebe.</p>
             </article>
             <article className="step-card">
               <span className="step-number">04</span>
               <span className="step-illustration" aria-hidden="true"><Truck size={48} strokeWidth={1.6} /></span>
               <h3>Espera la llegada de tu pedido</h3>
-              <p>Nosotros nos encargamos de gestionar tu compra. Podrás consultar el estado de tu pedido desde tu cuenta y esperar a que llegue.</p>
+              <p>Una vez aprobado el comprobante, gestionamos tu compra. Consulta desde tu cuenta el estado del pedido hasta su llegada.</p>
             </article>
             <article className="step-card">
               <span className="step-number">05</span>
@@ -1971,36 +2328,54 @@ function HomePage({
                 <div className="payment-instructions">
                   <strong>Datos para transferir</strong>
                   <div><span>Tarjeta CUP</span><b>{paymentSettings.cardNumber.replace(/(\d{4})(?=\d)/g, '$1 ')}</b></div>
-                  <div><span>WhatsApp para confirmar</span><b>{paymentSettings.phoneNumber}</b></div>
+                  <div><span>Teléfono para confirmar</span><b>{paymentSettings.phoneNumber}</b></div>
                   <div><span>Tasa aplicada</span><b>1 USD = {formatCupAmount(Math.round(paymentSettings.exchangeRate * 100))}</b></div>
-                  <p>El 30% por el servicio no está incluido en esta transferencia; se paga cuando recibas el producto.</p>
+                  <p>Transfiere solo el valor de los productos. El 30% por el servicio se paga al recibirlos. Después adjunta la captura para que el administrador la revise.</p>
                 </div>
+                <label className="receipt-file-label" htmlFor="transfer-receipt">
+                  Captura de la transferencia (JPG, PNG o WebP; máximo 10 MB)
+                  <input
+                    id="transfer-receipt"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      if (!file) return
+                      try {
+                        validateTransferImage(file)
+                        setReceiptFile(file)
+                        setLinkError('')
+                      } catch (cause: unknown) {
+                        setReceiptFile(null)
+                        setLinkError(getErrorMessage(cause) || 'La imagen no es válida.')
+                        event.currentTarget.value = ''
+                      }
+                    }}
+                  />
+                </label>
+                {receiptFile && <div className="receipt-file-name">{receiptFile.name} · {(receiptFile.size / (1024 * 1024)).toFixed(2)} MB</div>}
                 {linkError && <div className="form-error" role="alert">{linkError}</div>}
                 <div className="modal-actions">
                   <button type="button" className="secondary-button" onClick={() => { setOrderStep(2); setLinkError('') }}>Volver</button>
-                  <a className="primary-button" href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={() => { setTransferConfirmed(false); setLinkError(''); setOrderStep(4) }}>Continuar a WhatsApp <ArrowRight size={16} /></a>
+                  <button type="button" className="primary-button" onClick={() => { setLinkError(''); setOrderStep(4) }} disabled={!receiptFile}>Continuar</button>
                 </div>
               </div>
             )}
             {orderStep === 4 && paymentSettings && (
               <form onSubmit={finishOrder}>
-                <p className="verify-copy">Envía el mensaje prellenado a <strong>{paymentSettings.phoneNumber}</strong> para que podamos comprobar la transferencia. WhatsApp abrirá la conversación; tendrás que pulsar Enviar.</p>
+                <p className="verify-copy">Confirma los datos y envía el comprobante. El pedido aparecerá en tu perfil como pendiente hasta que un administrador revise la captura.</p>
                 <div className="order-price-total confirmation-total">
                   <span>Transferencia inicial</span>
                   <strong>{formatCupAmount(totalTransferCents)}</strong>
                 </div>
+                <div className="receipt-file-name">Captura seleccionada: {receiptFile?.name || 'No seleccionada'}</div>
                 <div className="customer-contact-summary">
                   <div><span>Nombre completo</span><strong>{customer?.fullName}</strong></div>
                   <div><span>Teléfono de contacto</span><strong>{customer?.phone}</strong></div>
                   <div><span>Recogida</span><strong>{locality} · {selectedPickupPoint?.name}</strong></div>
-                  <button type="button" onClick={() => { setOrderOpen(false); onOpenProfile() }}>Ver perfil</button>
                 </div>
-                <label className="transfer-confirmation">
-                  <input type="checkbox" checked={transferConfirmed} onChange={(event) => setTransferConfirmed(event.target.checked)} required />
-                  <span>Confirmo que envié la transferencia y deseo finalizar este pedido. El 30% del servicio se paga al recibirlo.</span>
-                </label>
                 {linkError && <div className="form-error" role="alert">{linkError}</div>}
-                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(3); setLinkError('') }}>Volver</button><button className="primary-button" type="submit" disabled={savingOrder || !transferConfirmed}>{savingOrder ? 'Guardando…' : 'Finalizar pedido'}</button></div>
+                <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOrderStep(3); setLinkError('') }}>Volver</button><button className="primary-button" type="submit" disabled={savingOrder || !receiptFile}>{savingOrder ? 'Enviando…' : 'Enviar captura y pedido'}</button></div>
               </form>
             )}
           </div>
@@ -2011,7 +2386,7 @@ function HomePage({
 }
 
 function StatusBadge({ status }: { status: PackageStatus }) {
-  const type = status === 'Entregado' ? 'delivered' : status === 'Disponible para recoger' ? 'available' : status === 'En tránsito' || status === 'En traslado' ? 'transit' : 'pending'
+  const type = status === 'Pendiente de aprobación' ? 'pending-approval' : status === 'Entregado' ? 'delivered' : status === 'Disponible para recoger' ? 'available' : status === 'En tránsito' || status === 'En traslado' ? 'transit' : 'pending'
   return <span className={`status-badge ${type}`}><i />{status}</span>
 }
 
