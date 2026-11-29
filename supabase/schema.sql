@@ -5,7 +5,7 @@ create table if not exists public.customer_orders (
   links text[] not null check (cardinality(links) between 1 and 8),
   prices numeric[],
   product_details text[] not null default '{}',
-  locality text not null check (locality in ('Chaparra', 'Puerto Padre')),
+  locality text not null check (locality in ('Chaparra', 'Puerto Padre', 'Delicia', 'Lora')),
   pickup_point text not null,
   status text not null default 'Pendiente de compra'
     check (status in (
@@ -21,6 +21,12 @@ create table if not exists public.customer_orders (
   created_at timestamptz not null default now(),
   delivery_date timestamptz
 );
+
+alter table public.customer_orders
+  drop constraint if exists customer_orders_locality_check;
+alter table public.customer_orders
+  add constraint customer_orders_locality_check
+  check (locality in ('Chaparra', 'Puerto Padre', 'Delicia', 'Lora'));
 
 alter table public.customer_orders
   add column if not exists prices numeric[];

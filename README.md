@@ -32,6 +32,8 @@ Customer registration collects full name, phone number, and a password of at lea
 
 After running the schema and adding the administrator account, open the admin panel's **Configuración** page and save the CUP transfer card, Cuban WhatsApp number, and USD-to-CUP exchange rate (initial rate: 975 CUP per USD). The rate can be changed there at any time. Authenticated customers see these details in checkout. Step 3 calculates the transfer using only the listed Shein prices, converted to CUP; the 30% service charge is due when the order is delivered. In step 4, the customer opens WhatsApp with **“Comprobar Trasferencia”** prefilled, sends it, and confirms in the site before the order is saved. WhatsApp does not send or verify the transfer automatically.
 
+Orders support the localities Chaparra, Puerto Padre, Delicia, and Lora. To accept orders for Delicia or Lora, add an active pickup point for that locality in the admin panel; customers can only continue when a pickup point is active.
+
 Orders are associated with the Supabase user ID and appear in that customer's profile, where the USD product total, the 30% service charge, and the complete order total are converted to CUP using the current rate configured by the administrator. The service charge is shown separately and is due at delivery.
 
 The pickup point is open Monday through Friday from 9:00 a.m. to 10:00 p.m. and closed on Saturdays and Sundays.

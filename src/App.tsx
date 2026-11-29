@@ -69,7 +69,7 @@ type PriceBreakdown = {
   finalCents: number
 }
 
-type Locality = 'Chaparra' | 'Puerto Padre'
+type Locality = 'Chaparra' | 'Puerto Padre' | 'Delicia' | 'Lora'
 
 type PickupPoint = {
   id: number
@@ -1128,7 +1128,7 @@ function App() {
           <form className="modal" onSubmit={createPoint} onMouseDown={(event) => event.stopPropagation()}>
             <div className="modal-header"><div><span className="eyebrow">NUEVO PUNTO</span><h2>Registrar punto de recogida</h2></div><button type="button" className="icon-button" onClick={() => setShowPointModal(false)}><X size={19} /></button></div>
             <label>Nombre del punto<input name="name" required placeholder="Ej. Punto..." /></label>
-            <label>Localidad<select name="locality" required><option value="both">Chaparra y Puerto Padre</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option></select></label>
+            <label>Localidad<select name="locality" required><option value="both">Chaparra y Puerto Padre</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option><option value="Delicia">Delicia</option><option value="Lora">Lora</option></select></label>
             <label>Dirección<input name="address" required placeholder="Dirección física" /></label>
             <label>Horario<input name="hours" required placeholder="Lun–Vie, 9:00–22:00; cerrado fines de semana" /></label>
             <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setShowPointModal(false)}>Cancelar</button><button className="primary-button" type="submit">Crear punto</button></div>
@@ -1747,12 +1747,12 @@ function HomePage({
           <div className="hero-copy">
             <span className="hero-kicker"><span /> RECOGIDA LOCAL EN JESUS MENENDEZ</span>
             <h1>Tus compras,<br />más cerca de <em>casa.</em></h1>
-            <p>Recibe tus paquetes en el punto de recogida de El Batey, disponible para Chaparra y Puerto Padre. Sin entregas a domicilio.</p>
+            <p>Recibe tus paquetes en los puntos de recogida disponibles para Chaparra, Puerto Padre, Delicia y Lora. Sin entregas a domicilio.</p>
             <div className="hero-actions">
               <button className="hero-primary" onClick={requestOrder}>Iniciar un pedido <ArrowRight size={17} /></button>
               <a className="hero-secondary" href="#como-funciona">Conoce cómo funciona <ArrowDown size={16} /></a>
             </div>
-            <div className="hero-locations"><MapPin size={16} /><span>Chaparra</span><i /><span>Puerto Padre</span></div>
+            <div className="hero-locations"><MapPin size={16} /><span>Chaparra</span><i /><span>Puerto Padre</span><i /><span>Delicia</span><i /><span>Lora</span></div>
           </div>
           <div className="hero-art" aria-label="Ilustración de paquete listo para recoger">
             <div className="art-orbit orbit-one" />
@@ -1809,7 +1809,7 @@ function HomePage({
               <span className="step-number">05</span>
               <span className="step-illustration" aria-hidden="true"><MapPin size={48} strokeWidth={1.6} /></span>
               <h3>Recoge tu pedido</h3>
-              <p>Cuando esté disponible, consulta el estado y tu código privado en tu cuenta. Luego, acude al punto de recogida que seleccionaste en Chaparra.</p>
+              <p>Cuando esté disponible, consulta el estado y tu código privado en tu cuenta. Luego, acude al punto de recogida que seleccionaste para tu localidad.</p>
             </article>
           </div>
         </section>
@@ -1824,10 +1824,12 @@ function HomePage({
           <div className="coverage-list">
             <article><span className="coverage-number">01</span><div><h3>Chaparra</h3><p>Jesús Menéndez, Las Tunas, Cuba</p></div><MapPin size={20} /></article>
             <article><span className="coverage-number">02</span><div><h3>Puerto Padre</h3><p>Las Tunas, Cuba</p></div><MapPin size={20} /></article>
+            <article><span className="coverage-number">03</span><div><h3>Delicia</h3><p>Jesús Menéndez, Las Tunas, Cuba</p></div><MapPin size={20} /></article>
+            <article><span className="coverage-number">04</span><div><h3>Lora</h3><p>Jesús Menéndez, Las Tunas, Cuba</p></div><MapPin size={20} /></article>
             <div className="points-status">
               <span className={activePoints.length ? 'availability-dot on' : 'availability-dot'} />
               {activePoints.length
-                ? <span><strong>{activePoints[0].name}:</strong> {activePoints[0].address}. {activePoints[0].hours} Atiende Chaparra y Puerto Padre.</span>
+                ?                 <span><strong>{activePoints[0].name}:</strong> {activePoints[0].address}. {activePoints[0].hours} Localidades atendidas: {activePoints[0].localities.join(', ')}.</span>
                 : 'Los puntos se habilitarán cuando sean registrados por administración.'}
             </div>
           </div>
@@ -1861,7 +1863,7 @@ function HomePage({
             {orderStep === 1 ? (
               <form onSubmit={continueOrder}>
                 <p className="verify-copy">Selecciona la localidad y el punto de recogida para continuar con tu pedido.</p>
-                <label>Localidad<select value={locality} onChange={(event) => { setLocality(event.target.value as Locality | ''); setPointId('') }} required><option value="" disabled>Selecciona una localidad</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option></select></label>
+                <label>Localidad<select value={locality} onChange={(event) => { setLocality(event.target.value as Locality | ''); setPointId('') }} required><option value="" disabled>Selecciona una localidad</option><option value="Chaparra">Chaparra</option><option value="Puerto Padre">Puerto Padre</option><option value="Delicia">Delicia</option><option value="Lora">Lora</option></select></label>
                 <label>Punto de recogida<select value={pointId} onChange={(event) => setPointId(event.target.value)} required disabled={!locality || !availablePoints.length}><option value="">{locality ? availablePoints.length ? 'Selecciona un punto' : 'No hay puntos activos en esta localidad' : 'Primero selecciona una localidad'}</option>{availablePoints.map((point) => <option value={point.id} key={point.id}>{point.name} · {point.address}</option>)}</select></label>
                 {selectedPickupPoint && <div className="no-points-note">Horario para recoger: {selectedPickupPoint.hours}</div>}
                 {!availablePoints.length && locality && <div className="no-points-note">Aún no hay puntos habilitados en {locality}. No se puede continuar sin un punto activo.</div>}
