@@ -144,6 +144,19 @@ function getCustomerOrderError(error: unknown) {
   return getErrorMessage(error)
 }
 
+function getPaymentSettingsError(error: unknown) {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? error.code
+    : null
+  if (code === 'PGRST202' || code === 'PGRST204' || code === 'PGRST205' || code === '42P01') {
+    return 'Falta ejecutar el SQL actualizado o configurar los datos de pago en Administración > Configuración.'
+  }
+  if (code === '42501') {
+    return 'No se pudo consultar la tasa de cambio con esta cuenta.'
+  }
+  return getErrorMessage(error)
+}
+
 function getAdminAuthError(error: unknown) {
   const code = typeof error === 'object' && error !== null && 'code' in error
     ? error.code
@@ -1137,6 +1150,9 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
   const [profile, setProfile] = useState<{ customer: Customer; orders: CustomerOrder[] } | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [exchangeRate, setExchangeRate] = useState<number | null>(null)
+  const [exchangeRateError, setExchangeRateError] = useState('')
+  const [exchangeRateLoading, setExchangeRateLoading] = useState(true)
 
   useEffect(() => {
     let active = true
@@ -1179,6 +1195,32 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
     return () => { active = false }
   }, [customer])
 
+  useEffect(() => {
+    let active = true
+    async function loadExchangeRate() {
+      setExchangeRateLoading(true)
+      setExchangeRateError('')
+      try {
+        const { data, error: settingsError } = await supabase.rpc('get_customer_payment_settings')
+        if (settingsError) throw settingsError
+        if (!Array.isArray(data) || data.length === 0) {
+          throw new Error('El administrador todavía no ha configurado la tasa de cambio.')
+        }
+        const settings = mapPaymentSettings(data[0])
+        if (active) setExchangeRate(settings.exchangeRate)
+      } catch (cause: unknown) {
+        if (active) {
+          setExchangeRateError(getPaymentSettingsError(cause) || 'No se pudo cargar la tasa de cambio actual.')
+        }
+      } finally {
+        if (active) setExchangeRateLoading(false)
+      }
+    }
+
+    void loadExchangeRate()
+    return () => { active = false }
+  }, [customer.id])
+
   const profileCustomer = profile?.customer ?? customer
 
   return (
@@ -1200,43 +1242,76 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
         </section>
         <section className="customer-orders">
           <div className="orders-heading"><div><span className="section-kicker">HISTORIAL</span><h2>Mis pedidos</h2></div><span>{profile?.orders.length ?? 0} {(profile?.orders.length ?? 0) === 1 ? 'pedido' : 'pedidos'}</span></div>
+          <div className="profile-exchange-rate" aria-live="polite">
+            {exchangeRateLoading
+              ? <span>Consultando la tasa de cambio actual…</span>
+              : exchangeRate !== null
+                ? <><span>Tasa actual</span><strong>1 USD = {formatCupAmount(Math.round(exchangeRate * 100))}</strong></>
+                : <span className="profile-error" role="alert">{exchangeRateError}</span>}
+          </div>
           {loading && <div className="profile-message">Cargando tus pedidos…</div>}
           {error && <div className="profile-message profile-error" role="alert">{error}</div>}
           {!loading && !error && profile?.orders.length === 0 && (
             <div className="no-orders"><Package size={26} /><h3>Aún no tienes pedidos</h3><p>Cuando realices un pedido, aquí podrás consultar sus enlaces, destino y estado.</p><button className="hero-primary" onClick={onBack}>Volver e iniciar un pedido <ArrowRight size={16} /></button></div>
           )}
-          {profile?.orders.map((order) => (
-            <article className="customer-order-card" key={order.id}>
-              <div className="customer-order-top">
-                <div><span className="eyebrow">CÓDIGO DE SEGUIMIENTO</span><h3>{order.tracking}</h3></div>
-                <StatusBadge status={order.status} />
-              </div>
-              <div className="customer-order-meta">
-                <div><span>Localidad</span><strong>{order.locality}</strong></div>
-                <div><span>Punto de recogida</span><strong>{order.pickupPoint}</strong></div>
-                <div><span>Fecha del pedido</span><strong>{new Date(order.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</strong></div>
-              </div>
-              <div className="customer-order-links">
-                <span>Productos de Shein</span>
-                {order.products.map((product, index) => (
-                  <div className="customer-order-product" key={`${order.id}-${index}`}>
-                    <div className="customer-order-product-info">
-                      <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>
-                      {product.details && <span className="product-details">{product.details}</span>}
+          {profile?.orders.map((order) => {
+            const hasAllPrices = order.products.length > 0
+              && order.products.every((product) => product.price !== null && Number.isFinite(product.price))
+            const orderUsdCents = order.products.reduce(
+              (total, product) => total + (product.price === null ? 0 : Math.round(product.price * 100)),
+              0,
+            )
+            const orderCupCents = exchangeRate === null
+              ? null
+              : order.products.reduce(
+                (total, product) => total + (product.price === null ? 0 : Math.round(Math.round(product.price * 100) * exchangeRate)),
+                0,
+              )
+
+            return (
+              <article className="customer-order-card" key={order.id}>
+                <div className="customer-order-top">
+                  <div><span className="eyebrow">CÓDIGO DE SEGUIMIENTO</span><h3>{order.tracking}</h3></div>
+                  <StatusBadge status={order.status} />
+                </div>
+                <div className="customer-order-meta">
+                  <div><span>Localidad</span><strong>{order.locality}</strong></div>
+                  <div><span>Punto de recogida</span><strong>{order.pickupPoint}</strong></div>
+                  <div><span>Fecha del pedido</span><strong>{new Date(order.createdAt).toLocaleDateString('es-CU', { dateStyle: 'medium' })}</strong></div>
+                </div>
+                {exchangeRate !== null && (
+                  <div className="customer-order-currency">
+                    <div>
+                      <span>Valor de los productos</span>
+                      <strong>{hasAllPrices && orderCupCents !== null
+                        ? `${formatPrice(orderUsdCents)} USD = ${formatCupAmount(orderCupCents)}`
+                        : 'No disponible para este pedido'}</strong>
                     </div>
-                    {product.price !== null && (
-                      <strong>
-                        Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
-                        {' · Servicio al entregar '}
-                        {formatPrice(calculatePriceBreakdown(product.price).markupCents)}
-                      </strong>
-                    )}
+                    <small>Calculado con la tasa actual de {formatCupAmount(Math.round(exchangeRate * 100))}. El 30% del servicio se cobra al entregar.</small>
                   </div>
-                ))}
-              </div>
-              {order.status === 'Disponible para recoger' && order.pickupCode && <div className="pickup-code-card"><span>Tu código privado de recogida</span><strong>{order.pickupCode}</strong></div>}
-            </article>
-          ))}
+                )}
+                <div className="customer-order-links">
+                  <span>Productos de Shein</span>
+                  {order.products.map((product, index) => (
+                    <div className="customer-order-product" key={`${order.id}-${index}`}>
+                      <div className="customer-order-product-info">
+                        <a href={product.link} target="_blank" rel="noreferrer">Ver producto {index + 1} <ArrowRight size={13} /></a>
+                        {product.details && <span className="product-details">{product.details}</span>}
+                      </div>
+                      {product.price !== null && (
+                        <strong>
+                          Shein {formatPrice(calculatePriceBreakdown(product.price).baseCents)}
+                          {' · Servicio al entregar '}
+                          {formatPrice(calculatePriceBreakdown(product.price).markupCents)}
+                        </strong>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {order.status === 'Disponible para recoger' && order.pickupCode && <div className="pickup-code-card"><span>Tu código privado de recogida</span><strong>{order.pickupCode}</strong></div>}
+              </article>
+            )
+          })}
         </section>
       </main>
       <footer className="site-footer"><a className="site-brand footer-brand" href="#inicio" onClick={(event) => { event.preventDefault(); onBack() }}><span className="site-brand-mark"><Package size={18} /></span><span>FashionShop</span></a><span>Recogida autorizada en Jesus Menendez</span></footer>

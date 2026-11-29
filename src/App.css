@@ -299,6 +299,8 @@ tbody tr:hover { background: #fafcfc; }
 .orders-heading { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 15px; }
 .orders-heading h2 { margin: 5px 0 0; color: #1c3e4e; font-size: 23px; }
 .orders-heading > span { color: #899590; font-size: 11px; }
+.profile-exchange-rate { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; padding: 12px 15px; border: 1px solid #e8e2ef; border-radius: 9px; background: #f5f0fc; color: #6d6278; font-size: 12px; }
+.profile-exchange-rate strong { color: #44266e; }
 .profile-message { padding: 28px; border: 1px solid #e5ece7; border-radius: 9px; background: #fff; text-align: center; color: #73827d; font-size: 13px; }
 .profile-error { color: #a44f47; }
 .no-orders { display: grid; justify-items: center; padding: 42px 22px; border: 1px solid #e5ece7; border-radius: 10px; background: #fff; color: #83a08e; text-align: center; }
@@ -313,6 +315,11 @@ tbody tr:hover { background: #fafcfc; }
 .customer-order-meta div { display: flex; flex-direction: column; gap: 5px; }
 .customer-order-meta span, .customer-order-links > span { color: #929e97; font-size: 10px; }
 .customer-order-meta strong { color: #465e5d; font-size: 11px; line-height: 1.5; font-weight: 650; }
+.customer-order-currency { display: grid; gap: 6px; margin: 0 0 13px; padding: 12px 14px; border: 1px solid #e9e1f3; border-radius: 8px; background: #fbfaff; }
+.customer-order-currency div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.customer-order-currency span { color: #756b80; font-size: 11px; }
+.customer-order-currency strong { color: #44266e; font-size: 13px; text-align: right; }
+.customer-order-currency small { color: #82798c; font-size: 10px; line-height: 1.5; }
 .customer-order-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid #edf1ed; padding-top: 12px; }
 .customer-order-links > span { width: 100%; }
 .customer-order-links a { display: inline-flex; align-items: center; gap: 5px; border-radius: 5px; background: #f1f7f2; padding: 7px 9px; color: #4d8268; font-size: 10px; text-decoration: none; }
