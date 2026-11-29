@@ -4,6 +4,7 @@ create table if not exists public.customer_orders (
   tracking text not null unique,
   links text[] not null check (cardinality(links) between 1 and 8),
   prices numeric[],
+  quantities integer[] not null default '{}',
   product_details text[] not null default '{}',
   locality text not null check (locality in ('Chaparra', 'Puerto Padre', 'Delicia', 'Lora')),
   pickup_point text not null,
@@ -31,11 +32,27 @@ alter table public.customer_orders
 alter table public.customer_orders
   add column if not exists prices numeric[];
 alter table public.customer_orders
+  add column if not exists quantities integer[] not null default '{}';
+alter table public.customer_orders
   add column if not exists product_details text[] not null default '{}';
+
+update public.customer_orders
+set quantities = array_fill(1, array[cardinality(links)])
+where cardinality(quantities) is distinct from cardinality(links);
 
 update public.customer_orders
 set product_details = array_fill(''::text, array[cardinality(links)])
 where cardinality(product_details) is distinct from cardinality(links);
+
+alter table public.customer_orders
+  drop constraint if exists customer_orders_quantities_match_links;
+alter table public.customer_orders
+  add constraint customer_orders_quantities_match_links
+  check (
+    cardinality(quantities) = cardinality(links)
+    and array_position(quantities, null) is null
+    and 0 < all(quantities)
+  );
 
 alter table public.customer_orders
   drop constraint if exists customer_orders_product_details_match_links;
@@ -92,6 +109,7 @@ grant select (
   tracking,
   links,
   prices,
+  quantities,
   product_details,
   locality,
   pickup_point,
@@ -104,6 +122,7 @@ grant insert (
   tracking,
   links,
   prices,
+  quantities,
   product_details,
   locality,
   pickup_point
@@ -256,6 +275,7 @@ returns table (
   tracking text,
   links text[],
   prices numeric[],
+  quantities integer[],
   product_details text[],
   customer_name text,
   customer_phone text,
@@ -285,6 +305,7 @@ begin
     orders.tracking,
     orders.links,
     orders.prices,
+    orders.quantities,
     orders.product_details,
     coalesce(users.raw_user_meta_data ->> 'full_name', users.email, 'Cliente'),
     coalesce(users.raw_user_meta_data ->> 'contact_phone', users.phone, ''),
