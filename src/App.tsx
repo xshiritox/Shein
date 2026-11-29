@@ -1267,6 +1267,28 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                 (total, product) => total + (product.price === null ? 0 : Math.round(Math.round(product.price * 100) * exchangeRate)),
                 0,
               )
+            const orderServiceUsdCents = order.products.reduce(
+              (total, product) => total + (product.price === null ? 0 : calculatePriceBreakdown(product.price).markupCents),
+              0,
+            )
+            const orderServiceCupCents = exchangeRate === null
+              ? null
+              : order.products.reduce(
+                (total, product) => total + (product.price === null ? 0 : Math.round(calculatePriceBreakdown(product.price).markupCents * exchangeRate)),
+                0,
+              )
+            const orderFinalCupCents = exchangeRate === null
+              ? null
+              : order.products.reduce(
+                (total, product) => total + (product.price === null ? 0 : Math.round(calculatePriceBreakdown(product.price).finalCents * exchangeRate)),
+                0,
+              )
+            const orderFinalUsdCents = orderUsdCents + orderServiceUsdCents
+            const currencyValue = (usdCents: number, cupCents: number | null) => (
+              hasAllPrices && cupCents !== null
+                ? `${formatPrice(usdCents)} USD = ${formatCupAmount(cupCents)}`
+                : 'No disponible para este pedido'
+            )
 
             return (
               <article className="customer-order-card" key={order.id}>
@@ -1283,11 +1305,17 @@ function CustomerProfile({ customer, onBack, onLogout }: { customer: Customer; o
                   <div className="customer-order-currency">
                     <div>
                       <span>Valor de los productos</span>
-                      <strong>{hasAllPrices && orderCupCents !== null
-                        ? `${formatPrice(orderUsdCents)} USD = ${formatCupAmount(orderCupCents)}`
-                        : 'No disponible para este pedido'}</strong>
+                      <strong>{currencyValue(orderUsdCents, orderCupCents)}</strong>
                     </div>
-                    <small>Calculado con la tasa actual de {formatCupAmount(Math.round(exchangeRate * 100))}. El 30% del servicio se cobra al entregar.</small>
+                    <div>
+                      <span>30% de servicio al entregar</span>
+                      <strong>{currencyValue(orderServiceUsdCents, orderServiceCupCents)}</strong>
+                    </div>
+                    <div>
+                      <span>Total del pedido</span>
+                      <strong>{currencyValue(orderFinalUsdCents, orderFinalCupCents)}</strong>
+                    </div>
+                    <small>Calculado con la tasa actual de {formatCupAmount(Math.round(exchangeRate * 100))}. El valor de los productos se transfiere antes; el 30% se paga al entregar.</small>
                   </div>
                 )}
                 <div className="customer-order-links">
